@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Збирає dist/fmc-ukr.bin зі стокового образу:
 #
-#   ./build.sh JX402_V1.0.0.73.bin
+#   ./build.sh JX402_V1.0.0.73.bin          текст шрифтом Inter, як у стоковій
+#   ./build.sh JX402_V1.0.0.73.bin mono     моноширинні Iosevka та JetBrains Mono
 #
 # Потрібні git, rustup, uv, llvm (llvm-objcopy, llvm-nm), fontconfig і шрифт Inter 4.0 (у Debian та Ubuntu fonts-inter).
 set -euo pipefail
 
 STOCK_SHA256=30903fc8ce6db4f8860bb554366635db3d2bcbb2d43827b3b50fbbac22b59353
 SDK_COMMIT=993f4cd8e26f2e9d7567f2757618b8261425c74c     # cmf-watch-sdk, тег stub-v54
+LOADER_VERSION=10 # версія App Loader у stub-v54: годинник ставить його, коли свого немає або він старіший
+FONTS_COMMIT=d50d12f162efc7bde4ce60f64b03949c56c9f317   # google/fonts
 TWEMOJI_COMMIT=b6b55fef1e8636b540a6d016a4729ca8cdf2e60b # twemoji, тег v17.0.3
 
-if [ $# -ne 1 ]; then
-    echo "Використання: ./build.sh JX402_V1.0.0.73.bin" >&2
+if [ $# -lt 1 ] || [ $# -gt 2 ] || [ "${2:-mono}" != mono ]; then
+    echo "Використання: ./build.sh JX402_V1.0.0.73.bin [mono]" >&2
     exit 2
 fi
 stock=$(realpath "$1")
@@ -37,6 +40,15 @@ fetch() {
     git -C "$folder" checkout -qf "$3"
 }
 
+# font <файл> <шлях у google/fonts> <sha256>
+font() {
+    mkdir -p "$work/fonts"
+    if ! echo "$3  $work/fonts/$1" | sha256sum --check --status 2>/dev/null; then
+        curl -fsSL -o "$work/fonts/$1" "https://raw.githubusercontent.com/google/fonts/$FONTS_COMMIT/ofl/$2"
+        echo "$3  $work/fonts/$1" | sha256sum --check --quiet
+    fi
+}
+
 # python у середовищі cmf-watch-sdk
 python() {
     (cd "$sdk" && uv run --locked --with pillow --with freetype-py --with numpy python "$@")
@@ -51,16 +63,35 @@ fetch twemoji https://github.com/jdecked/twemoji $TWEMOJI_COMMIT
 git -C "$sdk" apply "$root/patches/cmf-watch-sdk-stub-v54.patch"
 mkdir -p "$sdk/firmwares/fmcuk"
 cp -r "$root/firmware/fmcuk/." "$sdk/firmwares/fmcuk/"
-(cd "$sdk/fw" && cargo build --release -p fmcuk-wp2-stub)
+(cd "$sdk/fw" && cargo build --release -p fmcuk-wp2-stub -p wp2-loader)
 
 # wp2apps шукає стоковий образ у теці cmf-watch-utils
 export CMF_WATCH_UTILS=$work/utils TWEMOJI=$work/twemoji PYTHONPATH=$root/src
 mkdir -p "$CMF_WATCH_UTILS/dumps/binaries/firmware"
 cp "$stock" "$CMF_WATCH_UTILS/dumps/binaries/firmware/JX402_V1.0.0.73.bin"
 
+# App Loader пакується так само, як у scripts/build-fw
+loader=$sdk/fw/target/thumbv7em-none-eabi/release/wp2-loader
+llvm-objcopy -O binary --set-section-flags .data=alloc,load,contents "$loader" "$work/loader.bin"
+rm -f "$work/loader.wp2app"
+(cd "$sdk" && uv run --locked wp2apps pack "$work/loader.bin" --elf "$loader" --kind loader --name loader \
+    --version $LOADER_VERSION --output "$work/loader.wp2app")
+
 if [ ! -f "$work/emoji.rom" ] || [ -n "$(find "$root"/src/emoji_*.py -newer "$work/emoji.rom")" ]; then
     python "$root/src/emoji_rom.py" "$work/emoji.rom" # близько хвилини
 fi
-python "$root/src/build.py" "$work"
+fonts=()
+if [ "${2:-}" = mono ]; then
+    font IosevkaCharonMono-Light.ttf iosevkacharonmono/IosevkaCharonMono-Light.ttf \
+        f9cc555e90c24e971b0d2e21847c676dabe674caedff3b49d30551a8345867ba
+    font IosevkaCharonMono-Regular.ttf iosevkacharonmono/IosevkaCharonMono-Regular.ttf \
+        ae87c9bc7baae0a18e78cbe498d967865c251cae20fffa0c34e5937ce118f845
+    font IosevkaCharonMono-Medium.ttf iosevkacharonmono/IosevkaCharonMono-Medium.ttf \
+        ec463b2041e58656fc26911a4d0cd42eca766cf4dd35023e33e643b80e0f8bbc
+    font JetBrainsMono.ttf jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf \
+        48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda
+    fonts=("$work/fonts")
+fi
+python "$root/src/build.py" "$work" "${fonts[@]}"
 mv "$work/fmc-ukr.bin" "$root/dist/fmc-ukr.bin"
 (cd "$root/dist" && sha256sum fmc-ukr.bin)

@@ -31,6 +31,12 @@ def inter(style: str) -> freetype.Face:
 def render(face: freetype.Face, size: int, code: int, bpp: int) -> bitfont.Glyph:
     """Символ `code` заввишки `size` пікселів, `bpp` бітів прозорості на піксель."""
     face.set_pixel_sizes(0, size)
+    glyph = draw(face, code, bpp)
+    return glyph._replace(adv=int(face.glyph.linearHoriAdvance / 65536))
+
+
+def draw(face: freetype.Face, code: int, bpp: int) -> bitfont.Glyph:
+    """Символ `code` у розмірі, який уже задано для `face`."""
     face.load_char(chr(code), LOAD_FLAGS)
     slot, bitmap = face.glyph, face.glyph.bitmap
     if not bitmap.rows:
@@ -40,5 +46,5 @@ def render(face: freetype.Face, size: int, code: int, bpp: int) -> bitfont.Glyph
         [(bitmap.buffer[y * bitmap.pitch + x] * levels + 127) // 255 for x in range(bitmap.width)]
         for y in range(bitmap.rows)
     ]
-    advance = int(slot.linearHoriAdvance / 65536)
+    advance = round(slot.linearHoriAdvance / 65536)
     return bitfont.glyph(advance, slot.bitmap_left, slot.bitmap_top - bitmap.rows, rows, bpp)

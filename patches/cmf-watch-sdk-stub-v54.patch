@@ -598,3 +598,39 @@ index d69ee40..6791213 100644
 +#[used]
 +static KEEP: (extern "C" fn(usize) -> *mut u8, extern "C" fn(*mut u8), extern "C" fn(*const u8, *mut u32) -> u32) =
 +    (wp2_emoji_index, wp2_emoji_index_free, wp2_txt_next);
+diff --git a/fw/wp2-stub/src/nand2.rs b/fw/wp2-stub/src/nand2.rs
+index 169e75e..2412d8a 100644
+--- a/fw/wp2-stub/src/nand2.rs
++++ b/fw/wp2-stub/src/nand2.rs
+@@ -119,24 +119,25 @@ pub fn boot() {
+         if app_names(&mut names) > 0 {
+             s = State::Pending;
+         } else {
+-            install_loader();
++            install_loader(b"/NAND:E/L.pkg\0");
+         }
++    } else if s == State::None {
++        // without the volume the loader comes in res_a, next to the texts and fonts
++        install_loader(b"/NAND:A/L.pkg\0");
+     }
+     stub_ram().volume = s as u8;
+ }
+ 
+ // Ember's and Cinder's res_e carry the App Loader (firmware.toml `res_e`); one from the store with the same version or newer stays
+ // (WP2_LOADER_VERSION, scripts/build-fw)
+-const BUNDLED: &[u8] = b"/NAND:E/L.pkg\0";
+-
+-fn install_loader() {
+-    let new = loader_version(BUNDLED);
++fn install_loader(bundled: &[u8]) {
++    let new = loader_version(bundled);
+     let (pkg, tmp) = (slot_path(LOADER_SLOT, false), slot_path(LOADER_SLOT, true));
+     if new.is_none() || loader_version(&pkg) >= new {
+         return;
+     }
+     fs::mkdir(DIR);
+-    if copy(BUNDLED, &tmp) {
++    if copy(bundled, &tmp) {
+         fs::unlink(&pkg);
+         fs::rename(&tmp, &pkg);
+     } else {

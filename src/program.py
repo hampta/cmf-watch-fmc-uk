@@ -12,7 +12,7 @@ from wp2apps import emoji, firmware, paths
 
 LABEL = "fmcuk"  # Налаштування -> Про годинник -> Версія
 ELF = paths.ROOT / "fw/target/thumbv7em-none-eabi/release/fmcuk-wp2-stub"
-RESOURCES_ID = 10  # res.bin у таблиці версій
+PARTITIONS = {"res.bin": 10, "fonts.bin": 12}  # номери в таблиці версій
 
 LANGUAGE_CODE = "uk"
 LANGUAGE_NAME = "Українська"
@@ -33,8 +33,8 @@ QUICK_REPLIES = (
 )
 
 
-def build(resources: bytes, emoji_rom: bytes, stub_file: Path) -> bytes:
-    """`app.bin` із FMC, українськими текстами й емодзі, що приймає саме ці `resources`."""
+def build(partitions: dict[str, bytes], emoji_rom: bytes, stub_file: Path) -> bytes:
+    """`app.bin` із FMC, українськими текстами й емодзі, що приймає саме ці розділи."""
     subprocess.run(["llvm-objcopy", "-O", "binary", ELF, stub_file], check=True)
     emoji.rom = lambda data: data  # блок уже готовий (emoji_rom.py), пакувати його не треба
     app = bytearray(
@@ -44,7 +44,8 @@ def build(resources: bytes, emoji_rom: bytes, stub_file: Path) -> bytes:
     put_emoji(app)
     day_before_month(app)
     week_from_monday(app)
-    expect_resources(app, resources)
+    for name, content in partitions.items():
+        expect(app, PARTITIONS[name], content)
     firmware.fix_acth(app)
     firmware.check_acth(app)
     return bytes(app)
@@ -257,13 +258,13 @@ def week_from_monday(app: bytearray) -> None:
 # --- версія ресурсів ----------------------------------------------------------
 
 
-def expect_resources(app: bytearray, resources: bytes) -> None:
-    """Записує версію нового `res.bin`. Якщо вона не збігається, годинник просить оновитися ще раз."""
-    address = firmware.res_entry(app, RESOURCES_ID) + 4
+def expect(app: bytearray, partition: int, content: bytes) -> None:
+    """Записує версію нового розділу. Якщо вона не збігається, годинник просить оновитися ще раз."""
+    address = firmware.res_entry(app, partition) + 4
     old = read_pointer(app, address)
-    put_pointer(app, address, old & 0x80000000 | resources_version(resources))
+    put_pointer(app, address, old & 0x80000000 | version(content))
 
 
-def resources_version(resources: bytes) -> int:
+def version(content: bytes) -> int:
     """Рахується зі вмісту, тож оновлення бачить кожну зміну."""
-    return firmware.res_e_version(resources)
+    return firmware.res_e_version(content)

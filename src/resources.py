@@ -8,6 +8,7 @@ from wp2apps import bitfont, firmware, paths
 
 import glyphs
 import strings
+import typeface
 
 TEXTS = Path(__file__).resolve().parents[1] / "text" / "uk.txt"
 ALPHABET = "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯабвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
@@ -19,8 +20,12 @@ LANGUAGE_NAME = 313  # номер рядка з назвою мови: "Бълг
 FORMAT = re.compile(r"%[-+0#]*\d*(?:\.\d+)?(?:hh|h|ll|l)?[a-zA-Z%]")
 
 
-def build() -> bytes:
-    """Повертає новий `res.bin`."""
+def build(loader: bytes, fonts: Path | None = None) -> bytes:
+    """Повертає новий `res.bin`.
+
+    `loader`: пакет App Loader, який прошивка сама ставить під час запуску. `fonts`: тека з моноширинними
+    шрифтами, якщо вони мають замінити Inter.
+    """
     (stock,) = paths.stock_resources("res")
     files = firmware.sdfs_files(stock)
     if pack(files) != stock:
@@ -29,9 +34,24 @@ def build() -> bytes:
     check(texts, files["bt_watch.eng"])
     files = add_language(files, texts)
     add_letters(files, set("".join(texts.values())) | set(ALPHABET))
+    if fonts:
+        files = typeface.replace(files, fonts)
+    files["L.pkg"] = loader
     result = pack(files)
     if len(result) > PARTITION_SIZE:
         raise ValueError(f"res.bin завеликий: {len(result)} з {PARTITION_SIZE} байтів")
+    return result
+
+
+def notification_font(fonts: Path) -> bytes:
+    """Розділ `fonts.bin` (`/NAND:C`) зі шрифтом сповіщень."""
+    (stock,) = paths.stock_resources("fonts")
+    files = firmware.sdfs_files(stock)
+    if pack(files) != stock:
+        raise ValueError("не вдалося відтворити стоковий fonts.bin байт у байт")
+    result = pack(typeface.replace(files, fonts))
+    if len(result) > len(stock):
+        raise ValueError(f"fonts.bin завеликий: {len(result)}, а стоковий {len(stock)}")
     return result
 
 
