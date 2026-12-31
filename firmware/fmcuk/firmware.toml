@@ -1,0 +1,4 @@
+# FMC with the interface in Ukrainian (in Bulgarian's place) and all of Twemoji. Built by src/build.py of cmf-watch-fmc-uk.
+[wp2]
+stub = "fmcuk-wp2-stub"
+weak = 350

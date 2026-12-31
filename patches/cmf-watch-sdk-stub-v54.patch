@@ -1,0 +1,600 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 20e9007..41b0c1c 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -44,6 +44,13 @@ dependencies = [
+  "wp2-core",
+ ]
+ 
++[[package]]
++name = "fmcuk-wp2-stub"
++version = "0.1.0"
++dependencies = [
++ "wp2-stub",
++]
++
+ [[package]]
+ name = "wp2-core"
+ version = "0.1.0"
+diff --git a/fw/wp2-core/src/emoji.rs b/fw/wp2-core/src/emoji.rs
+index 187a609..1c773f2 100644
+--- a/fw/wp2-core/src/emoji.rs
++++ b/fw/wp2-core/src/emoji.rs
+@@ -13,53 +13,93 @@ pub const ENTRY: u32 = 16;
+ pub const SIDE: u16 = 30;
+ pub const GLYPH: u32 = SIDE as u32 * SIDE as u32 * 3;
+ 
+-/// A font built into the firmware (docs/emoji.md): the stub serves it to the stock reader as a file,
+-/// read from flash. The header and index are the font's; the pixels are run-length coded, so twice the emoji fit.
++/// A font built into the firmware (docs/emoji.md): the stub serves it to the stock reader as a file, read from flash.
++/// The header and index are the font's; every glyph has a palette of up to 64 colours, so about four times the emoji
++/// fit. It also names the code points that become emoji on the way to the font (`next`).
+ ///
+ /// ```text
+-/// "WP2E", u32 size (the font as a file), u32 head (its header and index: 16 + count * 16), u32 rom (these bytes)
++/// "WP2F", u32 size (the font as a file), u32 head (its header and index: 16 + count * 16), u32 rom (these bytes),
++///         u32 low, u32 seqs, u32 data (bytes), u32 0
+ /// head    the font's header and index; glyph i's pixels at head + i * GLYPH
+-/// starts  (count + 1) x u32, each glyph's runs from the start of the runs
+-/// runs    {u8 n, 3-byte pixel}: n pixels alike
++/// starts  (count + 1) x u32, each glyph's code from the start of the data
++/// low     u32 code points under U+1F300 with a picture, ascending; bit 31: only with U+FE0F after them
++/// seqs    {u32 hash of the code points without U+FE0F and skin tones, u32 the font's code point}, ascending
++/// data    {u8 n, n x 3-byte pixel, then 00iiiiii colour i | 01nnnnnn the pixel before, n + 1 times | 1nnnnnnn the
++///         n + 1 pixels of the row above}
+ /// ```
+ pub struct Rom<'a> {
+     size: u32,
+     head: &'a [u8],
+     starts: &'a [u8],
+-    runs: &'a [u8],
++    low: &'a [u8],
++    seqs: &'a [u8],
++    data: &'a [u8],
+ }
+ 
+-pub const ROM_MAGIC: [u8; 4] = *b"WP2E";
+-pub const ROM_HEAD: usize = 16;
++pub const ROM_MAGIC: [u8; 4] = *b"WP2F";
++pub const ROM_HEAD: usize = 32;
++/// Where the font has the emoji of a code point under U+1F300: at this plus the code point. The stock hands everything
++/// above U+1F2FF to the emoji font.
++pub const LOW: u32 = 0xE0000;
++/// A glyph without pixels and without width: for what only changes the emoji before it.
++pub const BLANK: u32 = 0x1F3FB;
++const ZWJ: u32 = 0x200D;
++
++fn word(b: &[u8], i: usize) -> Option<u32> {
++    b.get(i..i + 4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
++}
++
++/// Changes how the emoji before it looks: a variation selector or a skin tone. None of ours has tones.
++fn modifier(c: u32) -> bool {
++    matches!(c, 0xFE0E | 0xFE0F | 0x1F3FB..=0x1F3FF)
++}
++
++fn regional(c: u32) -> bool {
++    (0x1F1E6..=0x1F1FF).contains(&c)
++}
++
++/// Whether `c` may start an emoji or belong to one: everything else is text and goes by at once.
++pub fn candidate(c: u32) -> bool {
++    match c {
++        0..0x80 => matches!(c, 0x23 | 0x2A | 0x30..=0x39),
++        0x80..0x2000 => c == 0xA9 || c == 0xAE,
++        0x2000..0x3300 | 0xFE0E | 0xFE0F => true,
++        _ => c >= 0x1F000,
++    }
++}
+ 
+ impl<'a> Rom<'a> {
+     /// The bytes a ROM takes, from its first ROM_HEAD; None when it is not one.
+     pub fn len(first: &[u8; ROM_HEAD]) -> Option<usize> {
+-        let word = |i: usize| u32::from_le_bytes(first[i..i + 4].try_into().unwrap());
+-        (first[..4] == ROM_MAGIC).then(|| word(12) as usize)
++        (first[..4] == ROM_MAGIC).then(|| word(first, 12).unwrap_or(0) as usize)
+     }
+ 
+     pub fn parse(rom: &'a [u8]) -> Option<Rom<'a>> {
+-        let word = |i: usize| rom.get(i..i + 4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+-        if rom.get(..4)? != ROM_MAGIC || word(12)? as usize != rom.len() {
++        if rom.get(..4)? != ROM_MAGIC || word(rom, 12)? as usize != rom.len() {
+             return None;
+         }
+-        let (size, head) = (word(4)?, word(8)? as usize);
++        let part = |i: usize| word(rom, i).map(|v| v as usize);
++        let (size, head, low, seqs, data) = (word(rom, 4)?, part(8)?, part(16)?, part(20)?, part(24)?);
+         let count = head.checked_sub(HEAD as usize)? / ENTRY as usize;
+-        let head_end = ROM_HEAD.checked_add(head)?;
+-        let starts_end = head_end.checked_add((count + 1) * 4)?;
+-        Some(Rom {
+-            size,
+-            head: rom.get(ROM_HEAD..head_end)?,
+-            starts: rom.get(head_end..starts_end)?,
+-            runs: rom.get(starts_end..)?,
+-        })
++        let mut at = ROM_HEAD;
++        let mut take = |n: usize| {
++            let part = rom.get(at..at.checked_add(n)?);
++            at += n;
++            part
++        };
++        let (head, starts) = (take(head)?, take((count + 1) * 4)?);
++        Some(Rom { size, head, starts, low: take(low.checked_mul(4)?)?, seqs: take(seqs.checked_mul(8)?)?, data: take(data)? })
+     }
+ 
+     pub fn size(&self) -> u32 {
+         self.size
+     }
+ 
++    /// The font's index in flash, as the stock reader would have it in RAM.
++    pub fn index(&self) -> &'a [u8] {
++        &self.head[HEAD as usize..]
++    }
++
+     /// Reads the font file from `pos` into `out`, as a file read would; returns the bytes read (0 at the end).
+     pub fn read(&self, pos: u32, out: &mut [u8]) -> usize {
+         let (mut pos, mut n) = (pos as usize, 0);
+@@ -78,117 +118,275 @@ impl<'a> Rom<'a> {
+         n
+     }
+ 
+-    /// Glyph `g`'s pixels from byte `skip` on, into `out` up to the glyph's end; returns the bytes written. Runs
+-    /// that fall short of a glyph (a bad ROM) read as clear pixels.
++    /// Glyph `g`'s pixels from byte `skip` on, into `out` up to the glyph's end; returns the bytes written. A bad ROM
++    /// reads as clear pixels.
+     fn glyph(&self, g: usize, skip: usize, out: &mut [u8]) -> usize {
++        const SIDE: usize = self::SIDE as usize;
+         let take = out.len().min(GLYPH as usize - skip);
+-        let start = |i: usize| self.starts.get(i * 4..i * 4 + 4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+-        let runs = match (start(g), start(g + 1)) {
+-            (Some(a), Some(b)) => self.runs.get(a as usize..b as usize).unwrap_or(&[]),
++        out[..take].fill(0);
++        let code = match (word(self.starts, g * 4), word(self.starts, g * 4 + 4)) {
++            (Some(a), Some(b)) => self.data.get(a as usize..b as usize).unwrap_or(&[]),
+             _ => &[],
+         };
+-        out[..take].fill(0);
+-        let (mut at, end) = (0usize, skip + take);
+-        for run in runs.chunks_exact(4) {
+-            let len = run[0] as usize * 3;
+-            for i in at.max(skip)..(at + len).min(end) {
+-                out[i - skip] = run[1 + (i - at) % 3];
++        let Some((&n, code)) = code.split_first() else { return take };
++        let Some((palette, code)) = code.split_at_checked(n as usize * 3) else { return take };
++        // the colours of the last SIDE pixels
++        let (mut row, mut last, mut i) = ([0u8; SIDE], 0u8, 0usize);
++        for &t in code {
++            let count = match t {
++                0..0x40 => 1,
++                0x40..0x80 => t as usize - 0x3F,
++                _ => t as usize - 0x7F,
++            };
++            for _ in 0..count {
++                let c = match t {
++                    0..0x40 => t,
++                    0x40..0x80 => last,
++                    _ => row[i % SIDE],
++                };
++                (row[i % SIDE], last) = (c, c);
++                let px = palette.get(c as usize * 3..c as usize * 3 + 3).unwrap_or(&[0; 3]);
++                for (k, &b) in px.iter().enumerate() {
++                    if let Some(o) = (i * 3 + k).checked_sub(skip).and_then(|at| out[..take].get_mut(at)) {
++                        *o = b;
++                    }
++                }
++                i += 1;
+             }
+-            at += len;
+-            if at >= end {
++            if i * 3 >= skip + take {
+                 break;
+             }
+         }
+         take
+     }
++
++    /// `Some(true)`: a picture only when U+FE0F asks for it.
++    fn low(&self, c: u32) -> Option<bool> {
++        let at = |i: usize| word(self.low, i * 4).unwrap_or(u32::MAX);
++        let (mut lo, mut hi) = (0, self.low.len() / 4);
++        while lo < hi {
++            let mid = (lo + hi) / 2;
++            if at(mid) & 0x7FFF_FFFF < c { lo = mid + 1 } else { hi = mid }
++        }
++        (lo < self.low.len() / 4 && at(lo) & 0x7FFF_FFFF == c).then(|| at(lo) >> 31 != 0)
++    }
++
++    fn seq(&self, hash: u32) -> Option<u32> {
++        let at = |i: usize| word(self.seqs, i * 8).unwrap_or(u32::MAX);
++        let (mut lo, mut hi) = (0, self.seqs.len() / 8);
++        while lo < hi {
++            let mid = (lo + hi) / 2;
++            if at(mid) < hash { lo = mid + 1 } else { hi = mid }
++        }
++        (lo < self.seqs.len() / 8 && at(lo) == hash).then(|| word(self.seqs, lo * 8 + 4))?
++    }
++
++    /// The letter at `start` as the fonts are to draw it, and where the next one begins. `dec` gives the code point at a
++    /// position and the position after it; 0 at the end. An emoji of several code points comes out as one, one under
++    /// U+1F300 as the emoji font has it, a skin tone or variation selector goes with the emoji before it.
++    pub fn next(&self, start: u32, dec: &mut dyn FnMut(u32) -> (u32, u32)) -> (u32, u32) {
++        let (first, after) = dec(start);
++        if !candidate(first) {
++            return (first, after);
++        }
++        if modifier(first) || first == 0x20E3 {
++            return (BLANK, after);
++        }
++        // the longest emoji that begins here
++        let (mut best, mut end, mut picture) = (None, after, false);
++        let (mut hash, mut n, mut joined, mut pos) = (0x811C_9DC5u32, 0, false, start);
++        while n < 12 {
++            let (c, to) = dec(pos);
++            if modifier(c) && n > 0 {
++                if end == pos {
++                    end = to;
++                    picture |= n == 1 && c == 0xFE0F;
++                }
++                pos = to;
++                continue;
++            }
++            let part = n == 0
++                || joined
++                || c == ZWJ
++                || c == 0x20E3 && first < 0x80
++                || n == 1 && regional(first) && regional(c)
++                || (0xE0020..=0xE007F).contains(&c);
++            if c == 0 || !part {
++                break;
++            }
++            hash = (hash ^ c).wrapping_mul(0x0100_0193);
++            (n, joined, pos) = (n + 1, c == ZWJ, to);
++            if n > 1 && !joined {
++                if let Some(code) = self.seq(hash) {
++                    (best, end) = (Some(code), to);
++                }
++            }
++        }
++        if let Some(code) = best {
++            return (code, end);
++        }
++        match first {
++            0..0x80 => (first, after),
++            0x1F1E6..=0x1F1FF => (first - 0x1F1E6 + 'A' as u32, after),
++            0x1F300.. => (first, end),
++            _ => match self.low(first) {
++                Some(asked) if picture || !asked => (LOW + first, end),
++                _ => (first, after),
++            },
++        }
++    }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
+-    fn sample(cps: &[u32]) -> Vec<u8> {
+-        let n = cps.len() as u32;
+-        let mut out = Vec::new();
+-        out.extend(0u32.to_le_bytes());
+-        out.extend(n.to_le_bytes());
+-        out.extend([0; 8]);
+-        for (i, cp) in cps.iter().enumerate() {
+-            out.extend(cp.to_le_bytes());
+-            out.extend(SIDE.to_le_bytes());
+-            out.extend(SIDE.to_le_bytes());
+-            out.extend((HEAD + n * ENTRY + i as u32 * GLYPH).to_le_bytes());
+-            out.extend(33u16.to_le_bytes());
+-            out.extend(7u16.to_le_bytes());
+-        }
+-        out.resize((HEAD + n * (ENTRY + GLYPH)) as usize, 0xAB);
++    // the ROM as scripts write it; WP2_EMOJI_ROM names one made from Twemoji
++    fn rom(glyphs: &[(u32, Vec<u8>)], low: &[u32], seqs: &[(&[u32], u32)]) -> Vec<u8> {
++        let n = glyphs.len() as u32;
++        let head = 16 + n * 16;
++        let mut h = Vec::new();
++        h.extend(0u32.to_le_bytes());
++        h.extend(n.to_le_bytes());
++        h.extend([0; 8]);
++        let (mut starts, mut data) = (Vec::new(), Vec::new());
++        for (i, (cp, code)) in glyphs.iter().enumerate() {
++            h.extend(cp.to_le_bytes());
++            h.extend(SIDE.to_le_bytes());
++            h.extend(SIDE.to_le_bytes());
++            h.extend((head + i as u32 * GLYPH).to_le_bytes());
++            h.extend(33u16.to_le_bytes());
++            h.extend(7u16.to_le_bytes());
++            starts.extend((data.len() as u32).to_le_bytes());
++            data.extend(code);
++        }
++        starts.extend((data.len() as u32).to_le_bytes());
++        let mut table: Vec<(u32, u32)> =
++            seqs.iter().map(|(s, c)| (s.iter().fold(0x811C_9DC5u32, |h, c| (h ^ c).wrapping_mul(0x0100_0193)), *c)).collect();
++        table.sort();
++        let mut body = h;
++        body.extend(starts);
++        low.iter().for_each(|c| body.extend(c.to_le_bytes()));
++        table.iter().for_each(|(h, c)| {
++            body.extend(h.to_le_bytes());
++            body.extend(c.to_le_bytes());
++        });
++        body.extend(&data);
++        let mut out = ROM_MAGIC.to_vec();
++        for v in [head + n * GLYPH, head, (ROM_HEAD + body.len()) as u32, low.len() as u32, seqs.len() as u32, data.len() as u32, 0] {
++            out.extend(v.to_le_bytes());
++        }
++        out.extend(body);
+         out
+     }
+ 
+-    // the encoder as wp2apps.emoji.rom writes it
+-    fn rom(font: &[u8]) -> Vec<u8> {
+-        let count = u32::from_le_bytes(font[4..8].try_into().unwrap()) as usize;
+-        let head = 16 + count * 16;
+-        let (mut starts, mut runs) = (Vec::new(), Vec::new());
+-        for g in font[head..].chunks(GLYPH as usize) {
+-            starts.extend((runs.len() as u32).to_le_bytes());
+-            let px: Vec<&[u8]> = g.chunks(3).collect();
+-            let mut i = 0;
+-            while i < px.len() {
+-                let mut n = 1;
+-                while i + n < px.len() && n < 255 && px[i + n] == px[i] {
+-                    n += 1;
+-                }
+-                runs.push(n as u8);
+-                runs.extend(px[i]);
+-                i += n;
+-            }
++    fn letters(r: &Rom, text: &str) -> Vec<u32> {
++        let b = text.as_bytes();
++        let mut dec = |at: u32| match core::str::from_utf8(&b[at as usize..]).unwrap().chars().next() {
++            Some(c) => (c as u32, at + c.len_utf8() as u32),
++            None => (0, at + 1),
++        };
++        let (mut at, mut out) = (0, Vec::new());
++        while (at as usize) < b.len() {
++            let (c, to) = r.next(at, &mut dec);
++            assert!(to > at && to as usize <= b.len() && text.is_char_boundary(to as usize), "{text:?} at {at}: {to}");
++            out.push(c);
++            at = to;
+         }
+-        starts.extend((runs.len() as u32).to_le_bytes());
+-        let mut out = ROM_MAGIC.to_vec();
+-        out.extend((font.len() as u32).to_le_bytes());
+-        out.extend((head as u32).to_le_bytes());
+-        out.extend(((16 + head + starts.len() + runs.len()) as u32).to_le_bytes());
+-        out.extend(&font[..head]);
+-        out.extend(starts);
+-        out.extend(runs);
+         out
+     }
+ 
++    fn sample() -> Vec<u8> {
++        let clear: Vec<u8> = [vec![1, 0, 0, 0, 0], vec![0x7F; 14], vec![0x42]].concat();
++        // two colours: a row of 1 0 0 .., copied down
++        let rows: Vec<u8> = [vec![2, 9, 9, 9, 7, 8, 6, 1, 0, 0x40 | 27], vec![0xFF; 6], vec![0x80 | (30 * 29 - 6 * 128 - 1) as u8]].concat();
++        rom(&[(BLANK, clear), (0x1F600, rows)], &[0x8000_2122, 0x2705, 0x2764], &[
++            (&[0x2764, ZWJ, 0x1F525], 0xF0000), (&[0x1F1FA, 0x1F1E6], 0xF0001), (&[0x31, 0x20E3], 0xF0002),
++            (&[0x1F469, ZWJ, 0x1F4BB], 0xF0003),
++        ])
++    }
++
+     #[test]
+-    fn rom_reads_as_the_font_at_any_position_and_length() {
+-        let mut font = sample(&[0x1F308, 0x1F339, 0x1F600]);
+-        let start = 16 + 3 * 16;
+-        for (i, b) in font[start..].iter_mut().enumerate() {
+-            *b = if i % 900 < 300 { 0 } else { (i / 7 % 5) as u8 }; // clear rows, then short runs
+-        }
+-        let data = rom(&font);
+-        assert!(data.len() < font.len());
++    fn glyphs_read_at_any_position_and_length() {
++        let data = sample();
+         let r = Rom::parse(&data).unwrap();
+-        assert_eq!(Rom::len(data[..16].try_into().unwrap()), Some(data.len()));
+-        for pos in [0, 5, 16, start - 3, start, start + 1, start + 2699, start + 2700, font.len() - 1] {
++        assert_eq!(Rom::len(data[..ROM_HEAD].try_into().unwrap()), Some(data.len()));
++        let mut font = vec![0xEE; r.size() as usize];
++        assert_eq!(r.read(0, &mut font), font.len());
++        let start = 16 + 2 * 16;
++        assert_eq!(&font[16..start], r.index());
++        assert!(font[start..start + 2700].iter().all(|&b| b == 0));
++        for (i, px) in font[start + 2700..].chunks(3).enumerate() {
++            assert_eq!(px, if i % 30 == 0 { [7, 8, 6] } else { [9, 9, 9] }, "{i}");
++        }
++        for pos in [0, 5, 16, start - 3, start, start + 1, start + 2699, start + 2700, start + 4000, font.len() - 1] {
+             for len in [1, 3, 16, 2700, 9000] {
+                 let mut out = vec![0xEE; len];
+                 let n = r.read(pos as u32, &mut out);
+-                let want = &font[pos..(pos + len).min(font.len())];
+-                assert_eq!(&out[..n], want, "pos {pos} len {len}");
++                assert_eq!(&out[..n], &font[pos..(pos + len).min(font.len())], "pos {pos} len {len}");
+             }
+         }
+         assert_eq!(r.read(font.len() as u32, &mut [0; 4]), 0);
+     }
+ 
+     #[test]
+-    fn rom_refuses_what_is_not_one_and_reads_bad_runs_as_clear() {
+-        let data = rom(&sample(&[0x1F308]));
++    fn a_bad_rom_is_refused_or_clear() {
++        let data = sample();
+         assert!(Rom::parse(&data[..data.len() - 1]).is_none());
+-        assert!(Rom::parse(b"WP2X").is_none());
+-        let mut short = data.clone();
+-        let runs_at = 16 + 32 + 8;
+-        short.truncate(runs_at + 4); // one run of the glyph's 900 pixels kept
+-        let len = short.len() as u32;
+-        short[12..16].copy_from_slice(&len.to_le_bytes());
+-        let r = Rom::parse(&short).unwrap();
+-        let mut out = vec![0xEE; GLYPH as usize];
+-        assert_eq!(r.read(32, &mut out), GLYPH as usize);
++        assert!(Rom::parse(b"WP2E").is_none());
++        let mut bad = data.clone();
++        let at = bad.len() - 8;
++        bad[at..].fill(0xFF);
++        let r = Rom::parse(&bad).unwrap();
++        let mut out = vec![0; r.size() as usize];
++        assert_eq!(r.read(0, &mut out), out.len());
++    }
++
++    #[test]
++    fn emoji_of_many_code_points_are_one_letter() {
++        let data = sample();
++        let r = Rom::parse(&data).unwrap();
++        let one = |t: &str| letters(&r, t);
++        assert_eq!(one("Привіт, 12:30 #1"), "Привіт, 12:30 #1".chars().map(|c| c as u32).collect::<Vec<_>>());
++        assert_eq!(one("✅"), [LOW + 0x2705]);
++        assert_eq!(one("❤️a❤b"), [LOW + 0x2764, 'a' as u32, LOW + 0x2764, 'b' as u32]);
++        assert_eq!(one("❤️‍🔥❤‍🔥"), [0xF0000, 0xF0000]);
++        // the text font has ™: a picture only when asked for
++        assert_eq!(one("™™️"), [0x2122, LOW + 0x2122]);
++        assert_eq!(one("🇺🇦🇺🇦"), [0xF0001, 0xF0001]);
++        // a flag we have no picture of is its letters
++        assert_eq!(one("🇽🇾"), ['X' as u32, 'Y' as u32]);
++        assert_eq!(one("1️⃣1⃣"), [0xF0002, 0xF0002]);
++        assert_eq!(one("2️⃣"), ['2' as u32, BLANK, BLANK]);
++        assert_eq!(one("👍🏽👍"), [0x1F44D, 0x1F44D]);
++        assert_eq!(one("👩🏽‍💻👩‍💻"), [0xF0003, 0xF0003]);
++        // one we don't have falls into its parts
++        assert_eq!(one("👨‍👩"), [0x1F468, ZWJ, 0x1F469]);
++        assert_eq!(one("👩‍"), [0x1F469, ZWJ]);
++        assert_eq!(one("★●–…「中"), "★●–…「中".chars().map(|c| c as u32).collect::<Vec<_>>());
++    }
++
++    #[test]
++    fn the_real_rom() {
++        let Ok(path) = std::env::var("WP2_EMOJI_ROM") else { return };
++        let data = std::fs::read(path).unwrap();
++        let r = Rom::parse(&data).unwrap();
++        let codes: Vec<u32> = r.index().chunks(16).map(|e| word(e, 0).unwrap()).collect();
++        assert!(codes.windows(2).all(|w| w[0] < w[1]));
++        let all = std::fs::read_to_string(std::env::var("WP2_EMOJI_LIST").unwrap()).unwrap();
++        let mut n = 0;
++        for line in all.lines() {
++            let got = letters(&r, line);
++            assert!(got.len() == 1 && codes.binary_search(&got[0]).is_ok(), "{line}: {got:x?}");
++            // between words, and one after the other
++            let twice = letters(&r, &format!("а {line}{line} 1"));
++            assert_eq!(twice, [0x430, 0x20, got[0], got[0], 0x20, 0x31], "{line}");
++            n += 1;
++        }
++        let font = std::env::var("WP2_EMOJI_FONT").map(|p| std::fs::read(p).unwrap()).unwrap();
++        let mut out = vec![0; font.len()];
++        assert_eq!(r.read(0, &mut out), font.len());
++        assert!(out == font);
++        println!("{n} emoji");
+     }
+ }
+diff --git a/fw/wp2-stub/src/applist.rs b/fw/wp2-stub/src/applist.rs
+index f546e80..4284ce6 100644
+--- a/fw/wp2-stub/src/applist.rs
++++ b/fw/wp2-stub/src/applist.rs
+@@ -72,7 +72,7 @@ pub struct TextRec {
+ 
+ unsafe impl Sync for TextRec {}
+ 
+-static LABEL: TextRec = TextRec { text: b"Custom Apps\0".as_ptr(), zero: 0 };
++static LABEL: TextRec = TextRec { text: "Застосунки\0".as_ptr(), zero: 0 };
+ 
+ macro_rules! stock {
+     ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
+diff --git a/fw/wp2-stub/src/card.rs b/fw/wp2-stub/src/card.rs
+index bf8ac68..71a8e23 100644
+--- a/fw/wp2-stub/src/card.rs
++++ b/fw/wp2-stub/src/card.rs
+@@ -64,7 +64,7 @@ const FONT_PATH: &[u8] = b"/NAND:A/font32M.font\0";
+ /// string "/NAND:A/font24M.font": STOCK_FONT_OPEN knows the fonts it adjusts by pointer, a copy gets no adjustment
+ const CAPTION_FONT: &[u8] = b"/NAND:A/font24L.font\0";
+ const VALUE_FONT: *const u8 = wp2_core::model::WP2.font_24m as *const u8;
+-const TEXT: &[u8] = b"Apps\0";
++const TEXT: &[u8] = "Застосунки\0".as_bytes();
+ const PAD: i32 = (H - ICON as i32) / 2;
+ 
+ type Obj = *mut u8;
+diff --git a/fw/wp2-stub/src/emoji.rs b/fw/wp2-stub/src/emoji.rs
+index d69ee40..6791213 100644
+--- a/fw/wp2-stub/src/emoji.rs
++++ b/fw/wp2-stub/src/emoji.rs
+@@ -4,6 +4,11 @@
+ // reads the font out of the ROM. Zephyr's fs_read/fs_seek/fs_tell/fs_close call `file.mp->fs->read` etc., so the
+ // stock reader needs no other hook. The position lives in `file.filep`. Without a ROM it is the stock file. The stock
+ // path still names the font everywhere else (its 24 KiB glyph cache size is looked up by that name).
++//
++// The ROM's index is as good in flash as in RAM, so the reader gets it there (wp2_emoji_index in place of its malloc):
++// 16 B an emoji stay free in the small heap it takes that from. Every letter the stock (LVGL's _lv_txt_encoded_next)
++// reads goes through wp2_txt_next, which makes one letter of an emoji of several code points and moves those under
++// U+1F300 to where the emoji font has them (wp2_core::emoji::Rom::next).
+ use core::mem::transmute;
+ use wp2_core::emoji::{Rom, ROM_HEAD};
+ use wp2_core::fs;
+@@ -67,6 +72,11 @@ const EINVAL: i32 = -22;
+ extern "C" fn rom_read(file: *mut u32, out: *mut u8, len: usize) -> isize {
+     let Some(rom) = rom() else { return EINVAL as isize };
+     let pos = unsafe { file.read() };
++    // the index is asked for into itself: it is there
++    if out as *const u8 == rom.index().as_ptr() {
++        unsafe { file.write(pos + len as u32) };
++        return len as isize;
++    }
+     let n = rom.read(pos, unsafe { core::slice::from_raw_parts_mut(out, len) });
+     unsafe { file.write(pos + n as u32) };
+     n as isize
+@@ -96,3 +106,55 @@ extern "C" fn rom_tell(file: *mut u32) -> i32 {
+ extern "C" fn rom_close(_: *mut u32) -> i32 {
+     0
+ }
++
++const INDEX_ALLOC: usize = 0x1018_25C5; // (size) -> *mut u8, 1.0.0.73
++const INDEX_FREE: usize = 0x1018_2695; // (*mut u8)
++const TXT_NEXT: usize = 0x101C_C815; // lv_txt_utf8_next(txt, &i or null)
++
++/// In place of the malloc of the emoji font's index (0x10182A20).
++#[unsafe(no_mangle)]
++pub extern "C" fn wp2_emoji_index(size: usize) -> *mut u8 {
++    match rom() {
++        Some(rom) if rom.index().len() == size => rom.index().as_ptr() as *mut u8,
++        _ => {
++            let alloc: extern "C" fn(usize) -> *mut u8 = unsafe { transmute(INDEX_ALLOC) };
++            alloc(size)
++        }
++    }
++}
++
++/// In place of its free (0x10182AD4, 0x10182AE2, 0x10182BB2).
++#[unsafe(no_mangle)]
++pub extern "C" fn wp2_emoji_index_free(index: *mut u8) {
++    if rom().is_some_and(|rom| rom.index().as_ptr() == index as *const u8) {
++        return;
++    }
++    let free: extern "C" fn(*mut u8) = unsafe { transmute(INDEX_FREE) };
++    free(index)
++}
++
++/// In place of lv_txt_utf8_next behind LVGL's _lv_txt_encoded_next: the code point at `i` (0 without one), `i` past it.
++#[unsafe(no_mangle)]
++pub extern "C" fn wp2_txt_next(txt: *const u8, i: *mut u32) -> u32 {
++    let next: extern "C" fn(*const u8, *mut u32) -> u32 = unsafe { transmute(TXT_NEXT) };
++    let start = if i.is_null() { 0 } else { unsafe { i.read() } };
++    let mut after = start;
++    let first = next(txt, &mut after);
++    let (code, end) = match rom() {
++        Some(rom) if wp2_core::emoji::candidate(first) => rom.next(start, &mut |at| {
++            let mut to = at;
++            let c = next(txt, &mut to);
++            // past the end of the text nothing is read: the end is where the last look was
++            if c == 0 { (0, at) } else { (c, to) }
++        }),
++        _ => (first, after),
++    };
++    if !i.is_null() {
++        unsafe { i.write(if first == 0 { after } else { end }) };
++    }
++    code
++}
++
++#[used]
++static KEEP: (extern "C" fn(usize) -> *mut u8, extern "C" fn(*mut u8), extern "C" fn(*const u8, *mut u32) -> u32) =
++    (wp2_emoji_index, wp2_emoji_index_free, wp2_txt_next);

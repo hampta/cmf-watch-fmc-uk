@@ -1,0 +1,78 @@
+# Збирає fmc-ukr.bin зі стокового образу й робить реліз.
+# Запуск: Actions → Реліз → Run workflow, версія на кшталт v1; або git push тегу v*.
+# В образі є прошивка виробника, тому в публічному репозиторії реліз виходить без нього: код, зміни й sha256 збірки.
+# Файл .bin додається лише в приватному. Як артефакт чи кеш образ теж не зберігається.
+name: Реліз
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Версія, наприклад v1
+        type: string
+        required: true
+      publish:
+        description: Зробити реліз (зняти галочку, щоб лише перевірити збірку)
+        type: boolean
+        default: true
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version || github.ref_name }}
+    steps:
+      - name: Версія
+        run: '[[ "$VERSION" =~ ^v[0-9]+(\.[0-9]+)*$ ]] || { echo "::error::Версія має бути на кшталт v1 або v1.2"; exit 1; }'
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # теги: зміни від минулого релізу
+
+      # один файл із Git LFS, звідки його бере й сама FMC
+      - uses: actions/checkout@v4
+        with:
+          repository: arnav-kr/cmf-watch-utils
+          ref: 0f768dc371dbb15a09ec34c4189e128c83f22e74
+          path: utils
+          sparse-checkout: dumps/binaries/firmware
+      - name: Стоковий образ
+        run: cd utils && git lfs pull --include dumps/binaries/firmware/JX402_V1.0.0.73.bin
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Інструменти
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq fonts-inter fontconfig llvm
+          rustup toolchain install 1.97.1 --profile minimal --target thumbv7em-none-eabi
+          rustup default 1.97.1
+      - name: Збірка
+        run: ./build.sh utils/dumps/binaries/firmware/JX402_V1.0.0.73.bin
+
+      - name: Реліз
+        if: inputs.publish || github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)
+          last=$(git tag --list 'v*' --sort=-v:refname | grep -vx "$VERSION" | head -1 || true)
+          {
+            if [ "$private" = true ]; then
+              echo "Для CMF Watch Pro 2. Встановлення описано в README."
+            else
+              echo "Для CMF Watch Pro 2. Готового образу тут немає: у ньому прошивка виробника. Зібрати його:"
+              echo; echo '```bash'; echo './build.sh JX402_V1.0.0.73.bin'; echo '```'
+            fi
+            echo
+            if [ -n "$last" ]; then echo "Зміни від $last:"; echo; git log --format='- %s' "$last..HEAD"; echo; fi
+            echo "sha256 \`fmc-ukr.bin\`: \`$(sha256sum dist/fmc-ukr.bin | cut -d' ' -f1)\`"
+          } > notes.md
+          files=(); if [ "$private" = true ]; then files=(dist/fmc-ukr.bin); fi
+          gh release create "$VERSION" "${files[@]}" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md

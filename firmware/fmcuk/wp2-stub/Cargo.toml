@@ -1,0 +1,14 @@
+[package]
+name = "fmcuk-wp2-stub"
+description = "FMC with Ukrainian and every emoji: the stub for the Watch Pro 2"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+wp2-stub = { path = "../../../fw/wp2-stub" }
+
+[[bin]]
+name = "fmcuk-wp2-stub"
+test = false
+bench = false

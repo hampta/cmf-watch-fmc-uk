@@ -1,0 +1,8 @@
+patches/cmf-watch-sdk-stub-v54.patch, firmware/fmcuk: зміни до github.com/cmf-tech-community/cmf-watch-sdk
+(MIT, Copyright (c) 2026 Egor Kolesnikov; текст у LICENSE.cmf-watch-sdk).
+patches/emulator-emoji.patch: зміна до емулятора з cmf-watch-utils, на умовах його ліцензії.
+Малюнки емодзі у зібраній прошивці та на docs/screens.png: Twemoji 17.0.3, github.com/jdecked/twemoji (CC-BY 4.0),
+зменшені до 30 × 30 і до 48 кольорів.
+Літери, додані до шрифтів годинника: Inter 4.0 (SIL Open Font License 1.1).
+Стокова прошивка JX402 1.0.0.73 належить виробникові годинника. Її тут немає, і зібраний на ній образ не можна
+викладати публічно.

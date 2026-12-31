@@ -1,0 +1,50 @@
+diff --git a/emulator/hw/wp2_de.h b/emulator/hw/wp2_de.h
+index 5ab75ee..920a058 100644
+--- a/emulator/hw/wp2_de.h
++++ b/emulator/hw/wp2_de.h
+@@ -3,7 +3,7 @@
+ typedef struct {
+     unsigned x, y, width, height, stride, bits, bit_offset;
+     bool enabled, no_stride, alpha, indexed, msb_first, byte_swap, rb_swap;
+-    bool scaled;
++    bool scaled, sixes;
+     unsigned src_width, src_height, step_x, step_y, start_x, start_y;
+     uint32_t address, color;
+ } Wp2DeLayer;
+@@ -22,7 +22,8 @@ static bool wp2_de_layer(Wp2DeLayer *layer, const uint32_t *r, unsigned i)
+         .address = reg[2], .stride = reg[3], .color = reg[7],
+         .alpha = fmt == 7,
+         .indexed = fmt == 7 && (alpha_cfg & 8),
+-        .bits = fmt == 6 ? 24 : fmt == 7 ? alpha_bits[alpha_cfg & 3] : 16,
++        .bits = fmt == 6 || fmt == 3 ? 24 : fmt == 7 ? alpha_bits[alpha_cfg & 3] : 16,
++        .sixes = fmt == 3,
+         .bit_offset = fmt == 7 ? (alpha_cfg >> 4) & 7 : 0,
+         .msb_first = !!(alpha_cfg & 4),
+         .no_stride = !!(ctl & (1u << (i ? 30 : 31))),
+@@ -37,8 +38,8 @@ static bool wp2_de_layer(Wp2DeLayer *layer, const uint32_t *r, unsigned i)
+     if (!layer->enabled) {
+         return true;
+     }
+-    return (fmt == 0 || fmt == 7 || (fmt == 6 && !layer->byte_swap && !(ctl & (1u << (i ? 11 : 10))))) && layer->bit_offset % layer->bits == 0 &&
+-           !(ctl & (1u << (i ? 25 : 19))) &&
++    return (fmt == 0 || fmt == 7 || fmt == 3 || (fmt == 6 && !layer->byte_swap && !(ctl & (1u << (i ? 11 : 10))))) && layer->bit_offset % layer->bits == 0 &&
++           (fmt == 3 || !(ctl & (1u << (i ? 25 : 19)))) &&
+            (!i || !(ctl & (1u << 28))) &&
+            (!i || !(ctl & 2)) &&
+            (!layer->scaled || (fmt == 0 && !layer->no_stride &&
+@@ -129,6 +130,15 @@ static bool wp2_de_row(const Wp2DeLayer *layer, unsigned y, unsigned width,
+         uint16_t *dst = row + layer->x + x;
+         if (layer->bits == 24) {
+             const uint8_t *src = bytes + x * 3;
++            if (layer->sixes) { /* alpha << 18 | red << 12 | green << 6 | blue */
++                unsigned v = src[0] | src[1] << 8 | src[2] << 16, m = v >> 18, n = 63 - m;
++                unsigned cr = (v >> 12) & 63, cg = (v >> 6) & 63, cb = v & 63;
++                cr = (cr * m + (*dst >> 11) * 63 / 31 * n + 31) / 63;
++                cg = (cg * m + ((*dst >> 5) & 63) * n + 31) / 63;
++                cb = (cb * m + (*dst & 31) * 63 / 31 * n + 31) / 63;
++                *dst = (cr >> 1) << 11 | cg << 5 | cb >> 1;
++                continue;
++            }
+             uint16_t rgb = wp2_de_pixel(layer, src);
+             unsigned a = src[2] * plane_alpha / 255;
+             unsigned inv = 255 - a;

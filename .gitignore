@@ -1,0 +1,6 @@
+.build/
+dist/
+utils/
+notes.md
+__pycache__/
+*.bin
