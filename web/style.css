@@ -58,7 +58,7 @@ h1 { font-size: 24px; line-height: 1.2; font-weight: 600; margin-right: auto; }
 .pill { border-radius: 2em; padding: .6em 1.6em; }
 .card { position: absolute; display: flex; gap: .8em; align-items: center; background: #1b1b1d; border-radius: 1.9em; }
 .card p { white-space: nowrap; }
-.card b { margin-left: auto; width: 2.1em; height: 2.1em; border-radius: 50%; display: grid; place-items: center; font-weight: inherit; }
+.card b { margin-left: auto; flex: none; width: 2.1em; height: 2.1em; border-radius: 50%; display: grid; place-items: center; font-weight: inherit; }
 .card.near { inset: 31% 2%; padding: 0 1em; }
 .card.near i { width: 4em; height: 4em; }
 .card.far { left: 12%; right: 12%; height: 17.5%; background: #101011; color: #8b8b8b; font-size: .88em; }
@@ -81,8 +81,13 @@ h1 { font-size: 24px; line-height: 1.2; font-weight: 600; margin-right: auto; }
 .today { border-radius: 50%; }
 .emoji { display: grid; grid-template-columns: repeat(3, 2.8em); gap: 1em; }
 .emoji img { width: 100%; display: block; }
-
 .watch canvas { width: 100%; height: 100%; }
+.torch { position: absolute; inset: 0; background: #ff1818; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 14%; }
+.replies { display: grid; gap: 10px; }
+.reply-row { display: grid; gap: 4px; }
+.reply-input { width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; color: var(--text); }
+.reply-meter { color: var(--soft); font-size: 14px; }
+.reply-meter.bad { color: var(--bad); }
 
 /* екрани */
 main[inert] { opacity: .5; }

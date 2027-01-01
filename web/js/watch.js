@@ -19,16 +19,24 @@ const row = (kind, letter, name, text, count = "") =>
   `<div class="card ${kind}"><i>${letter}</i><div><p>${name}</p><p>${text}</p></div>${count && `<b>${count}</b>`}</div>`;
 const list = (...items) => `<div class="list">${items.map(([path, name]) => `<p>${icon(path)}${name}</p>`).join("")}</div>`;
 
+const esc = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
 const SCENES = {
   messages: () => row("far top", "Д", "Дніпро", "Відбій тривоги") + row("near", "О", "Олена", "І хліб", "3") +
     row("far bottom", "С", "Сусід", "Дякую!"),
-  alert: () => `<p>Дніпро</p><p class="large">Повітряна тривога</p><span class="pill">Прочитано</span>`,
-  workout: () => `<p class="soft">Біг надворі</p><p class="time small">00:24:10</p><p class="soft">Змах униз: сповіщення</p>`,
-  shade: () => `<p>10:39</p><div class="tiles">${icon(SUN)}${icon(LAMP)}${icon("M6 12h12", "on")}${icon(PHONE)}${icon(CLOCK)}${icon(GEAR)}</div><p class="soft">Не турбувати: увімк.</p>`,
+  alert: () => `<p>Повітряні Сили</p><p class="large">Загроза балістики</p><span class="pill" style="background:#d03238">Прочитано</span>`,
+  otp: () => `<p class="soft">Google</p><span class="pill">Код: 482910</span><p class="soft">Ваш код підтвердження</p>`,
+  history: () => row("far top", "М", "Monobank", "Кавʼярня 85₴") + row("near", "О", "Олена", "Уже вдома", "12") +
+    row("far bottom", "П", "Пошта", "Посилка прибула"),
+  workout: () => `<p class="soft">Біг · Таймер</p><p class="time small">00:24:10</p><p class="soft">↑ сповіщення · ↓ шторка</p>`,
+  disconnect: () => `<p>Bluetooth</p><p class="large">Телефон відʼєднано</p><p class="soft">Подвійна вібрація</p>`,
+  shade: () => `<p>10:39</p><div class="tiles">${icon(SUN)}${icon(LAMP)}${icon("M6 12h12", "on")}${icon(PHONE)}${icon(CLOCK, "on")}${icon(GEAR)}</div><p class="soft">Не гасити: 5 хв</p>`,
+  flashlight: () => `<div class="torch"><span class="pill" style="background:#1b1b1d;color:#fff">Червоний · 3/5</span></div>`,
   player: () => `<p>Без бою</p><p class="soft">Океан Ельзи</p><div class="player">${icon("M17 6l-8 6 8 6zM7 6v12")}${icon("M9 6v12M15 6v12", "on")}${icon("M7 6l8 6-8 6zM17 6v12")}</div>`,
   charge: () => `<div class="ring"><p class="time small">10:39</p><p class="soft">72%</p></div>`,
   apps: () => list([GRID, "Зміна"], [RUN, "Тренування"], [HEART, "Пульс"]),
-  color: () => `<p>Колір</p><div class="dots">${COLORS.map((color) => `<i style="background:${color}"></i>`).join("")}</div>`,
+  color: () => `<p>Колір</p><div class="dots">${COLORS.map((color) => `<i style="background:${color}"></i>`).join("")}</div><p class="soft">Свій відтінок</p>`,
+  lock: () => `<p class="large">Блокування</p><p class="soft">Подвійне натискання</p><p class="soft">Також: сповіщення, таймер</p>`,
   ukrainian: () => `<p class="soft">Română</p><p class="language">Українська</p><p class="soft">Polski</p>`,
   dates: () => `<p class="soft">П'ятниця</p><p class="time small">${config.on.has("dates") ? "30.12" : "12/30"}</p>`,
   monday: () => {
@@ -40,6 +48,7 @@ const SCENES = {
   },
   emoji: () => `<div class="emoji">${EMOJI.map((code) => `<img src="emoji/${code}.png" alt="">`).join("")}</div>`,
   loader: () => list([GRID, "App Loader"], [GRID, "Бейдж"], [GRID, "Зміна"]),
+  replies: () => `<p class="soft">Швидка відповідь</p><span class="pill">${esc((config.replies[0] || "Добре").slice(0, 24))}</span>`,
   face: () => `<p class="accent">${config.on.has("ukrainian") ? "Пт" : "Fri"} ${config.on.has("dates") ? "01.01" : "01/01"}</p><p class="time">10:39</p>`,
 };
 let scene = "face";

@@ -1,5 +1,5 @@
 import { build, run, save } from "./builder.js";
-import { change, config, onChange, parts } from "./config.js";
+import { change, config, defaultReplies, onChange, parts } from "./config.js";
 import { $, make } from "./dom.js";
 import { again, busy as flashing, button, flash, install, possible, ready } from "./install.js";
 import { recall, stock, take } from "./stock.js";
@@ -22,8 +22,11 @@ function render() {
   }
   $("title").textContent = TITLES[config.view];
   $("back").hidden = !config.view || flashing();
-  $("tools").replaceChildren(...(config.view === "parts" ? [["Усі", parts.map((part) => part.name)], ["Жодної", []]].map(([title, on]) =>
-    make("button", { type: "button", onclick: () => change({ on: new Set(on) }) }, title)) : []));
+  const tools = {
+    parts: [["Усі", () => change({ on: new Set(parts.map((part) => part.name)) })], ["Жодної", () => change({ on: new Set() })]],
+    replies: [["Скинути", () => change({ replies: [...defaultReplies] })]],
+  };
+  $("tools").replaceChildren(...(tools[config.view] ?? []).map(([title, onclick]) => make("button", { type: "button", onclick }, title)));
   bar();
 }
 

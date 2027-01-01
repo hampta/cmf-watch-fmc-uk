@@ -1,5 +1,5 @@
 // Розмова з ../worker.js: work("preview", {…}) повертає обіцянку.
-import { config, font } from "./config.js";
+import { config, customReplies, font } from "./config.js";
 import { stock } from "./stock.js";
 
 const waiting = new Map();
@@ -47,4 +47,5 @@ const files = (id) => {
   return found && { files: Object.entries(found.files).map(([weight, source]) =>
     [Number(weight), typeof source === "string" ? `./${source}` : source]) };
 };
-export const choice = () => ({ text: files(config.text), figures: files(config.figures), changes: config.changes });
+export const choice = () => ({ text: files(config.text), figures: files(config.figures), changes: config.changes,
+  replies: customReplies() ? config.replies : null });

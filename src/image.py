@@ -2,7 +2,7 @@
 
 import hashlib
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
 from wp2apps import firmware
@@ -32,10 +32,11 @@ def build(
     fonts: typeface.Fonts | None = None,
     say: Callable[[str], None] = print,
     changes: dict[int, str] | None = None,
+    replies: Sequence[str] | None = None,
 ) -> bytes:
     """`chosen`: назви частин із parts.py. `fonts`: шрифти замість Inter.
 
-    `changes`: свої тексти замість тих, що в text/uk.txt, за номером.
+    `changes`: свої тексти замість тих, що в text/uk.txt, за номером. `replies`: 7 швидких відповідей.
     """
     parts.check(chosen)
     if hashlib.sha256(stock).hexdigest() != STOCK_SHA256:
@@ -45,13 +46,15 @@ def build(
     inner = Container(outer.unpacked("TEMP.bin"))
     old = {name: outer.unpacked(name) for name in program.PARTITIONS}
 
+    inline_emoji, emoji_ext = program.split_emoji(kit.emoji) if "emoji" in chosen else (None, None)
+
     say("Малюю літери")
     new = {
-        "res.bin": resources.build(old["res.bin"], chosen, kit.loader, fonts, changes),
-        "fonts.bin": resources.notification_font(old["fonts.bin"], fonts),
+        "res.bin": resources.build(old["res.bin"], chosen, kit.loader, fonts, changes, replies),
+        "fonts.bin": resources.notification_font(old["fonts.bin"], fonts, emoji_ext),
     }
     say("Збираю програму")
-    app = program.build(inner.parts["app.bin"], new, kit.stub, kit.emoji, chosen)
+    app = program.build(inner.parts["app.bin"], new, kit.stub, inline_emoji, chosen, replies)
     for name, size, limit in (
         ("app.bin", len(app), firmware.NOR_APP_SIZE),
         *((name, len(new[name]), resources.PARTITION_SIZE) for name in new),

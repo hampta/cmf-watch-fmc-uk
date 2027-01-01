@@ -31,14 +31,20 @@ def numbered(changes: str) -> dict[int, str]:
     return {int(number): text for number, text in json.loads(changes).items()}
 
 
-def build(chosen: str, text, figures, changes: str, say) -> bytes:
+def build(chosen: str, text, figures, changes: str, replies: str, say) -> bytes:
     kit = ROOT / "kit"
     tools = image.Kit(
         program.Stub.read(kit), (kit / "emoji.rom").read_bytes(), (kit / "loader.wp2app").read_bytes()
     )
     fonts = font_pair(text, figures)
     return image.build(
-        STOCK.read_bytes(), tools, frozenset(json.loads(chosen)), fonts, say, numbered(changes)
+        STOCK.read_bytes(),
+        tools,
+        frozenset(json.loads(chosen)),
+        fonts,
+        say,
+        numbered(changes),
+        json.loads(replies),
     )
 
 

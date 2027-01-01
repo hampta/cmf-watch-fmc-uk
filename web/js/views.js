@@ -1,5 +1,5 @@
-// Три екрани: збірка (огляд), частини, шрифти.
-import { addFont, blocked, change, chosen, config, font, fonts, parts, sameSet, SETS } from "./config.js";
+// Екрани: збірка (огляд), частини, шрифти, швидкі відповіді. Написи й встановлення у своїх файлах.
+import { addFont, blocked, change, chosen, config, customReplies, font, fonts, parts, sameSet, SETS } from "./config.js";
 import { build, save } from "./builder.js";
 import { $, make } from "./dom.js";
 import { installView, possible } from "./install.js";
@@ -9,11 +9,15 @@ import { mine, showWide, textList } from "./texts.js";
 import { load, show } from "./watch.js";
 
 const REPOSITORY = "https://github.com/hampta/cmf-watch-fmc-uk";
-export const TITLES = { "": "Своя прошивка", parts: "Частини", fonts: "Шрифти", texts: "Написи", install: "Встановлення" };
+export const TITLES = { "": "Своя прошивка", parts: "Частини", fonts: "Шрифти", texts: "Написи", replies: "Швидкі відповіді",
+  install: "Встановлення" };
 let problem = ""; // чому не підійшов свій шрифт
 let figures = false; // на екрані шрифтів вибираємо цифри, а не текст
+const encoder = new TextEncoder();
+const REPLY_BUDGET = 430; // приблизний запас у TextRoom для 7 відповідей (разом із завершальними нулями)
 
 const fontName = (id) => font(id)?.name ?? "Inter";
+const replyBytes = (list) => list.reduce((sum, text) => sum + encoder.encode(text).length + 1, 0);
 
 function open(title, value, action, bad = false) {
   return make("button", { type: "button", className: `open${bad ? " bad" : ""}`, onclick: action },
@@ -37,11 +41,12 @@ function overview() {
     open("Частини", `${chosen().length} з ${parts.length}`, () => change({ view: "parts" })),
     open("Шрифти", faces, () => change({ view: "fonts" })),
     config.on.has("ukrainian") && open("Написи", mine() ? `Своїх: ${mine()}` : "Можна змінити будь-який", () => change({ view: "texts" })),
+    config.on.has("ukrainian") && open("Швидкі відповіді", customReplies() ? "Свої" : "Типові", () => change({ view: "replies" })),
     open("Стоковий образ", stock.note, () => $("stock").click(), stock.bad),
     open("Встановлення", possible ? "Просто з браузера, також заводської прошивки" : "У цьому браузері недоступне", () => change({ view: "install" })));
   return [result(), sets, details, make("footer", {},
     make("p", {}, "Лише для CMF Watch Pro 2. Збирається в цьому браузері, образ нікуди не надсилається."),
-    make("p", {}, "На справжньому годиннику перевірено лише повну збірку з Inter. Стоковим образом можна повернутися назад."),
+    make("p", {}, "На справжньому годиннику перевірено лише попередні збірки з Inter. Стоковим образом можна повернутися назад."),
     make("p", {}, make("a", { href: `${REPOSITORY}#встановити` }, "Як встановити"), make("a", { href: REPOSITORY }, "Код і ліцензії")))];
 }
 
@@ -102,11 +107,35 @@ function fontList() {
     open("Додати свій TTF або OTF", problem || "З українськими літерами, можна кілька накреслень одразу", () => $("own").click(), Boolean(problem))];
 }
 
+function repliesList() {
+  const meter = make("p", { className: "reply-meter" });
+  const look = () => {
+    const used = replyBytes(config.replies);
+    const empty = config.replies.some((text) => !text.trim());
+    meter.textContent = empty ? "Відповідь не може бути порожньою" : `Місце: ${used} із ${REPLY_BUDGET} байтів, українська літера займає два`;
+    meter.classList.toggle("bad", empty || used > REPLY_BUDGET);
+  };
+  look();
+  const rows = config.replies.map((text, index) => {
+    const input = make("input", { type: "text", className: "reply-input", value: text, maxLength: 100, oninput: () => {
+      change({ replies: config.replies.with(index, input.value) }, true);
+      look();
+      show("replies");
+    } });
+    return make("label", { className: "reply-row" }, make("small", {}, `Відповідь ${index + 1}`), input);
+  });
+  return [make("fieldset", { className: "replies" }, make("legend", { className: "hidden" }, "Сім відповідей"), ...rows), meter];
+}
+
 let wideNote = () => {};
 export const paintFonts = () => paintScreen(figures ? "figures" : "text", () => wideNote());
 
-export const VIEWS = { "": overview, parts: partList, fonts: fontList, texts: textList, install: installView };
-export const firstScene = () => (config.view === "texts" || (config.view === "fonts" && !figures) ? "messages" : config.view === "parts" ? parts[0].name : "face");
+export const VIEWS = { "": overview, parts: partList, fonts: fontList, texts: textList, replies: repliesList, install: installView };
+export const firstScene = () => {
+  if (config.view === "replies") return "replies";
+  if (config.view === "texts" || (config.view === "fonts" && !figures)) return "messages";
+  return config.view === "parts" ? parts[0].name : "face";
+};
 
 const WEIGHTS = [[/thin|hairline/i, 100], [/(extra|ultra)[-_ ]?light/i, 200], [/light/i, 300], [/semi[-_ ]?bold|demi/i, 600],
   [/(extra|ultra)[-_ ]?bold|black|heavy/i, 800], [/medium/i, 500], [/bold/i, 700]];

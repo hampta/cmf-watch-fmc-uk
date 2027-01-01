@@ -17,8 +17,21 @@ import program
 
 TEXT_SIZES = (24, 28, 32)
 CLOCK_SIZE = 104  # години й хвилини на екрані зарядки
-SCREENS = ("shade.rs", "music.rs", "charge.rs", "color.rs", "messages.rs", "update.rs")
-ALWAYS = "0123456789%:,.-!? "
+SCREENS = (
+    "shade.rs",
+    "music.rs",
+    "charge.rs",
+    "color.rs",
+    "messages.rs",
+    "update.rs",
+    "flashlight.rs",
+    "ble.rs",
+    "key.rs",
+    "alert.rs",
+    "workout.rs",
+    "history.rs",
+)
+ALWAYS = "0123456789%:,.-!?+/ "
 
 
 def main(stub: Path, *folders: Path) -> None:

@@ -6,15 +6,20 @@
 
 import json
 import struct
+from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
 from wp2apps import emoji, firmware
 
+import parts
+
 LABEL = "fmcuk"  # Налаштування -> Про годинник -> Версія
 MESSAGES_VIEW = 22
+FLASHLIGHT_VIEW = 0x86
 UPGRADE_FONTS = (0x101ECD48, 0x101EC220)  # Inter Medium 28 і 32, вшиті в програму
 PARTITIONS = {"res.bin": 10, "fonts.bin": 12}  # номери в таблиці версій
+EMOJI_EXT_MAX = 143_360  # 140 КБ картинок у /NAND:C/emoji28.font, звільняє ~140 КБ у app.bin
 
 LANGUAGE_CODE = "uk"
 LANGUAGE_NAME = "Українська"
@@ -40,16 +45,33 @@ FIELDS = (
     ("applist_layout", {"apps"}),
     ("applist_grid_layout", {"apps"}),
     ("settings_layout", {"apps", "color"}),
-    ("gesture", {"workout"}),
-    ("key", {"workout", "color"}),
-    ("popup", {"alert"}),
-    ("buzz", {"alert"}),
+    ("gesture", {"workout", "lock"}),
+    ("key", {"workout", "color", "lock"}),
+    ("popup", {"alert", "history"}),
+    ("buzz", {"alert", "history"}),
     ("shade", {"shade"}),
     ("accent", {"color"}),
     ("music", {"player"}),
     ("music_widget", {"player"}),
     ("charge", {"charge"}),
 )
+
+
+def split_emoji(rom: bytes, ext_max: int = EMOJI_EXT_MAX) -> tuple[bytes, bytes]:
+    """Виносить хвіст `WP2F.data` (до `ext_max` байтів) в окремий файл `/NAND:C/emoji28.font`.
+
+    Повертає `(скорочений_rom_для_app, ext_для_fonts)`. Таблиця індексу лишається в XIP-флеші.
+    """
+    if rom[:4] != b"WP2F":
+        raise ValueError("невідомий формат emoji.rom")
+    size, head, total, low, seqs, data_len, ext_len = struct.unpack_from("<7I", rom, 4)
+    if ext_len != 0 or total != len(rom):
+        raise ValueError("emoji.rom уже розділено або пошкоджено")
+    ext = min(ext_max, data_len) & ~3
+    inline = rom[: len(rom) - ext]
+    ext_bytes = rom[len(rom) - ext :]
+    header = b"WP2F" + struct.pack("<7I", size, head, len(inline), low, seqs, data_len - ext, len(ext_bytes))
+    return header + inline[32:], ext_bytes
 
 
 class Stub(NamedTuple):
@@ -67,20 +89,26 @@ class Stub(NamedTuple):
         return self.symbols[name] - firmware.APP_VBASE - firmware.STUB_OFFSET
 
     def without(self, chosen: frozenset[str]) -> bytes:
-        """Код, у якому замість невибраних екранів ті, що у звичайній FMC."""
+        """Код, у якому замість невибраних екранів ті, що у звичайній FMC, і записано маску `uk_chosen`."""
         code, plain = bytearray(self.code), self.at("uk_plain")
         offsets = struct.unpack_from(f"<{len(FIELDS)}H", code, self.at("uk_fields"))
-        for offset, (name, parts) in zip(offsets, FIELDS, strict=True):
-            if not parts & chosen:
+        for offset, (name, need) in zip(offsets, FIELDS, strict=True):
+            if not need & chosen:
                 code[offset : offset + 4] = code[plain + offset : plain + offset + 4]
-            elif name == "settings_layout" and not parts <= chosen:
+            elif name == "settings_layout" and not need <= chosen:
                 variant = self.at("uk_settings") + 4 * ("color" in chosen)
                 code[offset : offset + 4] = code[variant : variant + 4]
+        struct.pack_into("<I", code, self.at("uk_chosen"), parts.mask(chosen))
         return bytes(code)
 
 
 def build(
-    stock: bytes, partitions: dict[str, bytes], stub: Stub, emoji_rom: bytes, chosen: frozenset[str]
+    stock: bytes,
+    partitions: dict[str, bytes],
+    stub: Stub,
+    emoji_rom: bytes | None,
+    chosen: frozenset[str],
+    replies: Sequence[str] | None = None,
 ) -> bytes:
     """`app.bin` із FMC і вибраними частинами, що приймає саме ці розділи."""
     emoji.rom = lambda data: data  # блок уже готовий (emoji_rom.py), пакувати його не треба
@@ -88,15 +116,17 @@ def build(
     app = bytearray(firmware.patch(stock, stub.without(chosen), weak=350, label=LABEL, emoji=rom))
     put_upgrade_fonts(app, stub.symbols)
     if "ukrainian" in chosen:
-        put_texts(app, stub.symbols)
+        put_texts(app, stub.symbols, replies)
     if rom:
         put_emoji(app, stub.symbols)
-    if "workout" in chosen:
-        # екран згас: стокова функція веде на циферблат, наша спершу перевіряє, чи не триває тренування
+    if {"workout", "lock"} & chosen:
+        # екран згас: спершу закриває оверлей поверх тренування чи таймера
         ours = stub.symbols["uk_timeout"] | 1
         firmware.put(app, 0x1005E174, struct.pack("<I", 0x1005D969), struct.pack("<I", ours))
     if "messages" in chosen:
         put_messages(app, stub.symbols)
+    if "flashlight" in chosen:
+        put_flashlight(app, stub.symbols)
     if "color" in chosen:
         put_pointer(app, *firmware.ACCENT_FACES)  # FMC ставить сюди пастельні кольори прошивки Ember
     if "dates" in chosen:
@@ -166,7 +196,7 @@ class TextRoom:
         data = text.encode() + b"\0"
         fitting = [span for span in self.free if span[1] - span[0] >= len(data)]
         if not fitting:
-            raise ValueError(f"немає місця для {text!r}")
+            raise ValueError(f"немає місця для {text!r}: скоротіть текст")
         span = min(fitting, key=lambda span: span[1] - span[0])
         start = span[0] - firmware.APP_VBASE
         self.app[start : start + len(data)] = data
@@ -174,17 +204,26 @@ class TextRoom:
         return span[0] - len(data)
 
 
-def put_texts(app: bytearray, symbols: dict[str, int]) -> None:
+def text_room_bytes(replies: Sequence[str] | None = None) -> int:
+    """Скільки байтів займають вибрані швидкі відповіді разом із завершальними нулями."""
+    chosen = replies if replies is not None else QUICK_REPLIES
+    return sum(len(text.encode()) + 1 for text in chosen)
+
+
+def put_texts(app: bytearray, symbols: dict[str, int], replies: Sequence[str] | None = None) -> None:
     """Тексти, які лежать не у файлі мови, а у програмі. На кожен вказує один покажчик."""
     upgrade = [0x101EC3A0 + 4 * i for i in range(len(UPGRADE_TEXTS))]
-    replies = [0x101F40D8 + 4 * i for i in range(len(QUICK_REPLIES))]
+    reply_ptrs = [0x101F40D8 + 4 * i for i in range(len(QUICK_REPLIES))]
+    chosen_replies = tuple(replies) if replies is not None else QUICK_REPLIES
+    if len(chosen_replies) != len(QUICK_REPLIES) or any(not r.strip() or "\x00" in r for r in chosen_replies):
+        raise ValueError("потрібно рівно 7 непорожніх швидких відповідей без нуль-байтів")
     name = 0x101F3F24
-    for pointer, text in ((upgrade[1], "Надграждане..."), (replies[3], "Добре"), (name, "Български")):
+    for pointer, text in ((upgrade[1], "Надграждане..."), (reply_ptrs[3], "Добре"), (name, "Български")):
         if read_text(app, read_pointer(app, pointer)) != text:
             raise ValueError(f"{pointer:#x}: там не {text!r}")
     texts = dict(zip(upgrade, UPGRADE_TEXTS, strict=True))
     texts[name] = LANGUAGE_NAME
-    texts |= zip(replies, QUICK_REPLIES, strict=True)
+    texts |= zip(reply_ptrs, chosen_replies, strict=True)
 
     # англійські в усіх мовах: світовий час, бали руху, захід сонця
     hours = [0x10085FD8, 0x10085FDC, 0x10085FE0, 0x10085FE4]
@@ -210,7 +249,7 @@ def put_texts(app: bytearray, symbols: dict[str, int]) -> None:
     room.reclaim(0x1022531C, 0x10225334)
     room.reclaim(0x102191B8, 0x102191EC)  # світовий час
     spare = symbols["wp2_texts"]
-    room.add(spare, spare + 256)
+    room.add(spare, spare + 384)
     for pointer, text in sorted(texts.items(), key=lambda item: -len(item[1].encode())):
         put_pointer(app, pointer, room.store(text))
 
@@ -230,36 +269,42 @@ def weak_vibration(app: bytearray) -> int:
 
 
 def put_upgrade_fonts(app: bytearray, symbols: dict[str, int]) -> None:
-    """Екран оновлення не читає шрифтів із ресурсів, бо вони саме переписуються. Два його власні мають лише
-    літери стокових текстів, без «і», «я», «щ». Чого в них немає, LVGL шукає в наступному шрифті (fallback).
-    """
+    """Екран оновлення не читає шрифтів із ресурсів, бо вони саме переписуються."""
     for i, font in enumerate(UPGRADE_FONTS):
         ours = read_pointer(app, symbols["uk_upgrade_fonts"] + 4 * i)
         firmware.put(app, font + 24, bytes(4), struct.pack("<I", ours))
 
 
-# --- сповіщення ---------------------------------------------------------------
+# --- заміна записів у VIEW_TABLE ----------------------------------------------
 
 
-def put_messages(app: bytearray, symbols: dict[str, int]) -> None:
-    """Екран 22 (список) і вікно 0x105 (нове повідомлення) малює firmware/fmcuk/wp2-stub/src/messages.rs."""
+def replace_view(app: bytearray, view_id: int, expected_presenter: int, symbol: int, title: str) -> None:
     start, end = (
         read_pointer(app, pointers[0])
         for pointers in (firmware.VIEW_START_LITERALS, firmware.VIEW_END_LITERALS)
     )
     for address in range(start, end, firmware.VIEW_RECORD.size):
         name, _, presenter, *rest = firmware.VIEW_RECORD.unpack_from(app, address - firmware.APP_VBASE)
-        if rest[1] == MESSAGES_VIEW:
-            if presenter != 0x10071B6D:
-                raise ValueError(f"список сповіщень малює {presenter:#x}")
-            record = firmware.VIEW_RECORD.pack(name, symbols["uk_messages"] | 1, 0, *rest)
-            start = address - firmware.APP_VBASE
-            app[start : start + len(record)] = record
-            break
-    else:
-        raise ValueError("немає екрана зі списком сповіщень")
+        if rest[1] == view_id:
+            if presenter != expected_presenter:
+                raise ValueError(f"{title} малює {presenter:#x}, очікувалося {expected_presenter:#x}")
+            record = firmware.VIEW_RECORD.pack(name, symbol | 1, 0, *rest)
+            at = address - firmware.APP_VBASE
+            app[at : at + len(record)] = record
+            return
+    raise ValueError(f"немає екрана {title} ({view_id:#x})")
+
+
+def put_messages(app: bytearray, symbols: dict[str, int]) -> None:
+    """Екран 22 (список) і вікно 0x105 (нове повідомлення) малює firmware/fmcuk/wp2-stub/src/messages.rs."""
+    replace_view(app, MESSAGES_VIEW, 0x10071B6D, symbols["uk_messages"], "сповіщення")
     window = struct.pack("<I", 0x1006A7A1), struct.pack("<I", symbols["uk_message_box"] | 1)
     firmware.put(app, 0x100014E4, *window)
+
+
+def put_flashlight(app: bytearray, symbols: dict[str, int]) -> None:
+    """Екран 0x86 (ліхтарик) малює firmware/fmcuk/wp2-stub/src/flashlight.rs."""
+    replace_view(app, FLASHLIGHT_VIEW, 0x10089BBD, symbols["uk_flashlight"], "ліхтарик")
 
 
 # --- емодзі -------------------------------------------------------------------
@@ -288,9 +333,9 @@ def put_emoji(app: bytearray, symbols: dict[str, int]) -> None:
 
 
 def day_before_month(app: bytearray) -> None:
-    """30.12 замість 12/30, 12.2026 замість 2026/12.
+    """30.12 замість 12/30, 12.2026 замість 2026/12, 30.12.2026 замість 2026/12/30.
 
-    Кожен екран бере день і місяць з тієї самої структури часу, тож досить поміняти місцями два читання.
+    Кожен екран бере день і місяць (і рік) з тієї самої структури часу, тож досить поміняти місцями читання.
     """
     for address, old, new in (
         (0x10203B47, "%02u/%02u", "%02u.%02u"),
@@ -324,6 +369,9 @@ def day_before_month(app: bytearray) -> None:
     # %02u.%04u, заголовок календаря
     put_code(app, 0x10060202, "2304 f44f 62fd", "2204 f44f 63fd")
     put_code(app, 0x1006045A, "f89d 300c f8bd 200e", "f89d 200c f8bd 300e")
+    # %02u.%02u.%04u, календар циклу (рядки 170, 172, 174): міняємо день (u8 [sp+0x1a]) і рік (u16 [sp+0x1c])
+    put_code(app, 0x1006958E, "f89d 301a", "f8bd 301c")
+    put_code(app, 0x1006959E, "f8bd 201c", "f89d 201a")
 
 
 def week_from_monday(app: bytearray) -> None:

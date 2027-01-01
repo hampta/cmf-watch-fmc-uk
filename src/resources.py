@@ -1,13 +1,15 @@
 """Розділи ресурсів: `res.bin` (`/NAND:A`) з українською мовою замість болгарської і `fonts.bin` (`/NAND:C`)
-зі шрифтом сповіщень.
+зі шрифтом сповіщень (і хвостом картинок емодзі, якщо частину `emoji` увімкнено).
 """
 
 import re
 import struct
+from collections.abc import Sequence
 from pathlib import Path
 
 from wp2apps import bitfont, firmware
 
+import dotfont
 import glyphs
 import strings
 import typeface
@@ -15,6 +17,7 @@ import typeface
 TEXTS = Path(__file__).resolve().parents[1] / "text" / "uk.txt"
 QUOTES = set("‘’“”")  # у стокових шрифтах завширшки з ієрогліф: «зв’ язок»
 ALPHABET = "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯабвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+CYCLE_DATE_STRINGS = (170, 172, 174)
 
 # сповіщення пишуть люди, тож у їхніх шрифтах потрібна вся кирилиця, латиниця з діакритикою і звичайні знаки
 MESSAGE_FONTS = ("font24m.font", "font28m.font", "font32m.font")
@@ -37,6 +40,7 @@ def build(
     loader: bytes,
     fonts: typeface.Fonts | None,
     changes: dict[int, str] | None = None,
+    replies: Sequence[str] | None = None,
 ) -> bytes:
     """Повертає новий `res.bin`.
 
@@ -49,11 +53,16 @@ def build(
     if texts:
         check(texts, files["bt_watch.eng"])
         files = add_language(files, texts)
+    if "dates" in chosen:
+        cycle_dates(files)
+    extra_reply_chars = set("".join(replies)) if replies else set()
     # підписи екранів FMC українські за будь-якої мови
-    add_letters(files, set("".join(texts.values())) | set(ALPHABET))
+    add_letters(files, set("".join(texts.values())) | set(ALPHABET) | extra_reply_chars)
     messages = {name: files[name] for name in MESSAGE_FONTS}
     add_letters(messages, MESSAGE_LETTERS)
     files |= messages
+    if "ukrainian" in chosen and "font36n.font" in files:
+        files["font36n.font"] = dotfont.extend(files["font36n.font"])
     if fonts:
         files = typeface.replace(files, fonts)
     if "loader" in chosen:
@@ -61,8 +70,8 @@ def build(
     return pack(files)
 
 
-def notification_font(stock: bytes, fonts: typeface.Fonts | None) -> bytes:
-    """Розділ `fonts.bin` зі шрифтом сповіщень: вузькі лапки й апостроф, а ще «ʼ» і «₴», яких не було."""
+def notification_font(stock: bytes, fonts: typeface.Fonts | None, emoji_ext: bytes | None = None) -> bytes:
+    """Розділ `fonts.bin` зі шрифтом сповіщень і хвостом картинок емодзі (якщо `emoji_ext` передано)."""
     files = firmware.sdfs_files(stock)
     if pack(files) != stock:
         raise ValueError("не вдалося відтворити стоковий fonts.bin байт у байт")
@@ -70,6 +79,8 @@ def notification_font(stock: bytes, fonts: typeface.Fonts | None) -> bytes:
         files = typeface.replace(files, fonts)
     else:
         add_letters(files, set(ALPHABET) | QUOTES | set("ʼ₴"))
+    if emoji_ext is not None:
+        files["emoji28.font"] = emoji_ext
     result = pack(files)
     if len(result) > len(stock):
         raise ValueError(f"fonts.bin завеликий: {len(result)}, а стоковий {len(stock)}")
@@ -125,6 +136,20 @@ def add_language(files: dict[str, bytes], texts: dict[int, str]) -> dict[str, by
             entries[LANGUAGE_NAME - 1] = entry._replace(text=name)
             files[file] = strings.build(header, entries)
     return files
+
+
+def cycle_dates(files: dict[str, bytes]) -> None:
+    """Дати циклу 30.12.2026 в усіх мовах, бо числа переставляє спільний код (`day_before_month`)."""
+    for name in files:
+        if name.startswith("bt_watch.") and name not in ("bt_watch.sty", "bt_watch.res"):
+            header, entries = strings.parse(files[name])
+            for number in CYCLE_DATE_STRINGS:
+                old = entries[number - 1].text
+                new = re.sub(rb"%04u.*?%02u.*?%02u", b"%02u.%02u.%04u", old)
+                if new == old:
+                    raise ValueError(f"{name}: у рядку {number} немає дати")
+                entries[number - 1] = entries[number - 1]._replace(text=new)
+            files[name] = strings.build(header, entries)
 
 
 def add_letters(files: dict[str, bytes], letters: set[str]) -> None:

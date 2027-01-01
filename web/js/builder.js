@@ -1,15 +1,16 @@
 // Збірка: що зараз робиться і готовий образ, поки вибір не змінився.
-import { chosen, config, onChange, parts } from "./config.js";
+import { chosen, config, customReplies, onChange, parts } from "./config.js";
 import { hex } from "./dom.js";
 import { choice, work } from "./work.js";
 
 export const build = { running: false, step: 0, says: "", result: undefined, error: undefined };
 
-const key = () => JSON.stringify([chosen(), config.text, config.figures, config.changes]);
+const key = () => JSON.stringify([chosen(), config.text, config.figures, config.changes, config.replies]);
 let last = key();
 
 export async function run(show) {
-  const plain = chosen().length === parts.length && !config.text && !config.figures && !Object.keys(config.changes).length;
+  const plain = chosen().length === parts.length && !config.text && !config.figures && !Object.keys(config.changes).length &&
+    !customReplies();
   const started = performance.now();
   Object.assign(build, { running: true, step: 0, says: "", result: undefined, error: undefined });
   show();
