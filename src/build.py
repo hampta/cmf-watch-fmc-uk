@@ -3,8 +3,7 @@
     python build.py <тека> [<тека зі шрифтами>]
 
 У теці мають лежати `emoji.rom` (emoji_rom.py) і `loader.wp2app` (App Loader); туди ж потрапляють
-`res.bin`, `app.bin` і `fmc-ukr.bin`. Зі шрифтами текст на годиннику моноширинний (typeface.py), тоді є ще
-`fonts.bin`.
+`res.bin`, `fonts.bin`, `app.bin` і `fmc-ukr.bin`. Зі шрифтами текст на годиннику моноширинний (typeface.py).
 """
 
 import sys
@@ -21,9 +20,10 @@ CHUNK = 0x8000
 
 
 def main(folder: Path, fonts: Path | None = None) -> None:
-    partitions = {"res.bin": resources.build((folder / "loader.wp2app").read_bytes(), fonts)}
-    if fonts:
-        partitions["fonts.bin"] = resources.notification_font(fonts)
+    partitions = {
+        "res.bin": resources.build((folder / "loader.wp2app").read_bytes(), fonts),
+        "fonts.bin": resources.notification_font(fonts),
+    }
     app = program.build(partitions, (folder / "emoji.rom").read_bytes(), folder / "stub.bin")
     (folder / "app.bin").write_bytes(app)
     print(f"app.bin: {len(app)} з {firmware.NOR_APP_SIZE} байтів")

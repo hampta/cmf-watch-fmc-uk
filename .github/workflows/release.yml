@@ -1,7 +1,7 @@
-# Збирає fmc-ukr.bin зі стокового образу й робить реліз.
+# Збирає обидві версії, fmc-ukr.bin і fmc-ukr-mono.bin, зі стокового образу й робить реліз.
 # Запуск: Actions → Реліз → Run workflow, версія на кшталт v1; або git push тегу v*.
-# В образі є прошивка виробника, тому в публічному репозиторії реліз виходить без нього: код, зміни й sha256 збірки.
-# Файл .bin додається лише в приватному. Як артефакт чи кеш образ теж не зберігається.
+# В образах є прошивка виробника, тому в публічному репозиторії реліз виходить без них: код, зміни й sha256 збірок.
+# Файли .bin додаються лише в приватному. Як артефакт чи кеш образ теж не зберігається.
 name: Реліз
 
 on:
@@ -54,7 +54,9 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal --target thumbv7em-none-eabi
           rustup default 1.97.1
       - name: Збірка
-        run: ./build.sh utils/dumps/binaries/firmware/JX402_V1.0.0.73.bin
+        run: |
+          ./build.sh utils/dumps/binaries/firmware/JX402_V1.0.0.73.bin
+          ./build.sh utils/dumps/binaries/firmware/JX402_V1.0.0.73.bin mono
 
       - name: Реліз
         if: inputs.publish || github.event_name == 'push'
@@ -68,11 +70,14 @@ jobs:
               echo "Для CMF Watch Pro 2. Встановлення описано в README."
             else
               echo "Для CMF Watch Pro 2. Готового образу тут немає: у ньому прошивка виробника. Зібрати його:"
-              echo; echo '```bash'; echo './build.sh JX402_V1.0.0.73.bin'; echo '```'
+              echo; echo '```bash'; echo './build.sh JX402_V1.0.0.73.bin         # Inter'; echo './build.sh JX402_V1.0.0.73.bin mono    # моноширинні шрифти'; echo '```'
             fi
             echo
             if [ -n "$last" ]; then echo "Зміни від $last:"; echo; git log --format='- %s' "$last..HEAD"; echo; fi
-            echo "sha256 \`fmc-ukr.bin\`: \`$(sha256sum dist/fmc-ukr.bin | cut -d' ' -f1)\`"
+            echo "sha256:"; echo
+            for name in fmc-ukr.bin fmc-ukr-mono.bin; do
+              echo "- \`$name\`: \`$(sha256sum "dist/$name" | cut -d' ' -f1)\`"
+            done
           } > notes.md
-          files=(); if [ "$private" = true ]; then files=(dist/fmc-ukr.bin); fi
+          files=(); if [ "$private" = true ]; then files=(dist/fmc-ukr.bin dist/fmc-ukr-mono.bin); fi
           gh release create "$VERSION" "${files[@]}" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md

@@ -93,5 +93,6 @@ if [ "${2:-}" = mono ]; then
     fonts=("$work/fonts")
 fi
 python "$root/src/build.py" "$work" "${fonts[@]}"
-mv "$work/fmc-ukr.bin" "$root/dist/fmc-ukr.bin"
-(cd "$root/dist" && sha256sum fmc-ukr.bin)
+name=fmc-ukr${2:+-$2}.bin
+mv "$work/fmc-ukr.bin" "$root/dist/$name"
+(cd "$root/dist" && sha256sum "$name")

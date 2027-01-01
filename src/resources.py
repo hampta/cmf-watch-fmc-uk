@@ -1,4 +1,6 @@
-"""Розділ ресурсів `res.bin` (`/NAND:A`) з українською мовою замість болгарської."""
+"""Розділи ресурсів: `res.bin` (`/NAND:A`) з українською мовою замість болгарської і `fonts.bin` (`/NAND:C`)
+зі шрифтом сповіщень.
+"""
 
 import re
 import struct
@@ -11,6 +13,7 @@ import strings
 import typeface
 
 TEXTS = Path(__file__).resolve().parents[1] / "text" / "uk.txt"
+QUOTES = set("‘’“”")  # у стокових шрифтах завширшки з ієрогліф: «зв’ язок»
 ALPHABET = "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯабвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
 
 PARTITION_SIZE = 10 << 20
@@ -43,13 +46,17 @@ def build(loader: bytes, fonts: Path | None = None) -> bytes:
     return result
 
 
-def notification_font(fonts: Path) -> bytes:
-    """Розділ `fonts.bin` (`/NAND:C`) зі шрифтом сповіщень."""
+def notification_font(fonts: Path | None = None) -> bytes:
+    """Розділ `fonts.bin` зі шрифтом сповіщень: вузькі лапки й апостроф, а ще «ʼ» і «₴», яких не було."""
     (stock,) = paths.stock_resources("fonts")
     files = firmware.sdfs_files(stock)
     if pack(files) != stock:
         raise ValueError("не вдалося відтворити стоковий fonts.bin байт у байт")
-    result = pack(typeface.replace(files, fonts))
+    if fonts:
+        files = typeface.replace(files, fonts)
+    else:
+        add_letters(files, set(ALPHABET) | QUOTES | set("ʼ₴"))
+    result = pack(files)
     if len(result) > len(stock):
         raise ValueError(f"fonts.bin завеликий: {len(result)}, а стоковий {len(stock)}")
     return result
@@ -107,9 +114,10 @@ def add_language(files: dict[str, bytes], texts: dict[int, str]) -> dict[str, by
 
 
 def add_letters(files: dict[str, bytes], letters: set[str]) -> None:
-    """Дописує `letters` у кожен шрифт, що вже має кирилицю. Стокові символи не змінюються."""
+    """Дописує `letters` у кожен шрифт, що вже має кирилицю. Зі стокових символів змінюються лише лапки."""
     for name, data in files.items():
-        match = re.fullmatch(r"font(\d+)([a-z])\.font", name)
+        # sans32: сповіщення й довгі тексти, літери такі самі, як у font32m
+        match = re.fullmatch(r"font(\d+)([a-z])\.font", "font32m.font" if name == "sans32.font" else name)
         if not match:
             continue
         font = bitfont.parse(data)
@@ -117,9 +125,9 @@ def add_letters(files: dict[str, bytes], letters: set[str]) -> None:
             continue  # лише цифри
         size, face = int(match[1]), glyphs.inter(glyphs.STYLES[match[2]])
         added = {}
-        for letter in sorted(letters):
+        for letter in sorted(letters | {quote for quote in QUOTES if ord(quote) in font.glyphs}):
             code = ord(letter)
-            if code < 0x80 or code in font.glyphs:
+            if code < 0x80 or (code in font.glyphs and letter not in QUOTES):
                 continue
             if not face.get_char_index(letter):
                 raise SystemExit(f"У шрифті Inter немає символу {letter!r}")
@@ -129,8 +137,10 @@ def add_letters(files: dict[str, bytes], letters: set[str]) -> None:
 
 
 def verify_font(name: str, old: bitfont.Font, new: bitfont.Font, letters: set[str]) -> None:
-    """Старі символи ті самі піксель у піксель, нові всі на місці."""
+    """Старі символи, крім лапок, ті самі піксель у піксель, нові всі на місці."""
     for code, glyph in old.glyphs.items():
+        if chr(code) in QUOTES:
+            continue
         same_box = new.glyphs[code][:5] == glyph[:5]
         same_pixels = bitfont.unpack(new.glyphs[code], old.bpp) == bitfont.unpack(glyph, old.bpp)
         if not (same_box and same_pixels):
