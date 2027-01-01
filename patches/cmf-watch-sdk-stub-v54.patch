@@ -130,12 +130,13 @@ index 0000000..1ba99e1
 +}
 diff --git a/fw/wp2-core/src/dial.rs b/fw/wp2-core/src/dial.rs
 new file mode 100644
-index 0000000..91f3f07
+index 0000000..0f1c6de
 --- /dev/null
 +++ b/fw/wp2-core/src/dial.rs
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,558 @@
 +//! Сповіщення на круглому екрані: смуги від краю до краю, барабан зі співрозмовниками і хто що написав.
 +
++use crate::emoji;
 +use crate::notes::{ENTRIES, ENTRY};
 +
 +/// ширина й висота екрана
@@ -434,52 +435,74 @@ index 0000000..91f3f07
 +    }
 +}
 +
-+/// Символи тексту до першого обірваного: стокова прошивка ріже повідомлення за байтами.
-+pub fn chars(text: &[u8]) -> core::str::Chars<'_> {
++/// Текст до першого обірваного символу: стокова прошивка ріже повідомлення за байтами.
++pub fn whole(text: &[u8]) -> &[u8] {
 +    match core::str::from_utf8(text) {
-+        Ok(text) => text,
-+        Err(e) => core::str::from_utf8(&text[..e.valid_up_to()]).unwrap_or(""),
++        Ok(_) => text,
++        Err(e) => &text[..e.valid_up_to()],
 +    }
-+    .chars()
++}
++
++/// Чим є символ, крім букв і картинок.
++#[derive(Debug, PartialEq, Clone, Copy)]
++pub enum Kind {
++    Line,
++    Space,
++    /// керівні символи: напрям письма, нерозривність, варіант картинки
++    Nothing,
++    Seen,
++}
++
++pub fn kind(code: u32) -> Kind {
++    match code {
++        0x0A => Kind::Line,
++        0x0D | 0xAD | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0xFEFF | emoji::BLANK => Kind::Nothing,
++        0..=0x20 | 0xA0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x2800 | 0x3000 | 0x3164 => Kind::Space,
++        _ => Kind::Seen,
++    }
 +}
 +
 +/// Розбиває текст на рядки завширшки `w`, не більше ніж `lines`; якщо вміщується не весь, то в кінці три крапки.
 +/// Сам LVGL лишає пробіл на початку нового рядка і може розірвати «19:10». Повертає довжину.
-+pub fn wrap(text: &[u8], w: i32, lines: usize, wide: impl Fn(char) -> i32, out: &mut [u8]) -> usize {
-+    const MORE: char = '…';
-+    let room = out.len() - MORE.len_utf8();
++///
++/// `letters`: символи та їхня ширина. Картинка з кількох кодів — один символ. `more`: ширина трьох крапок.
++pub fn wrap<'a>(letters: impl Iterator<Item = (&'a [u8], i32)>, more: i32, w: i32, lines: usize, out: &mut [u8]) -> usize {
++    const MORE: &[u8] = "…".as_bytes();
++    let room = out.len() - MORE.len();
 +    let (mut n, mut line, mut x, mut word) = (0, 1, 0, 0);
 +    let mut cut = 0; // скільки лишити, щоб в останній рядок стали й крапки
 +    let mut space = None; // останній пробіл рядка
-+    for c in chars(text) {
-+        let c = if c < ' ' && (c != '\n' || lines == 1) { ' ' } else { c };
-+        let step = if c == '\n' { 0 } else { wide(c) };
-+        if c == '\n' || (x + step > w && c != ' ') {
++    for (letter, step) in letters {
++        let (letter, step) = if letter == b"\n" && lines == 1 { (&b" "[..], more / 3) } else { (letter, step) };
++        let (ends, blank) = (letter == b"\n", letter == b" ");
++        if ends || (x + step > w && !blank) {
 +            // слово, яке не вмістилося, переходить на новий рядок цілком, якщо воно не довше за рядок
-+            (line, x) = (line + 1, if c != '\n' && word < x { word } else { 0 });
++            (line, x) = (line + 1, if !ends && word < x { word } else { 0 });
 +            word = x;
 +            let at = space.take();
-+            if c != '\n' && line <= lines {
++            if !ends && line <= lines {
 +                // довге слово ламається посередині
 +                let i = at.unwrap_or(n);
 +                n += usize::from(at.is_none());
 +                out[i] = b'\n';
 +            }
 +        }
-+        if line > lines || n + c.len_utf8() >= room {
++        if line > lines || n + letter.len() >= room {
 +            n = cut;
 +            while n > 0 && out[n - 1] == b' ' {
 +                n -= 1;
 +            }
-+            return n + MORE.encode_utf8(&mut out[n..]).len();
++            out[n..n + MORE.len()].copy_from_slice(MORE);
++            return n + MORE.len();
 +        }
-+        if c == ' ' {
++        if blank {
 +            space = Some(n);
 +        }
-+        n += c.encode_utf8(&mut out[n..]).len();
++        out[n..n + letter.len()].copy_from_slice(letter);
++        n += letter.len();
 +        x += step;
-+        word = if c == ' ' { 0 } else { word + step };
-+        if line < lines || x + wide(MORE) <= w {
++        word = if blank { 0 } else { word + step };
++        if line < lines || x + more <= w {
 +            cut = n;
 +        }
 +    }
@@ -571,7 +594,8 @@ index 0000000..91f3f07
 +
 +    fn short(text: &str, w: i32, lines: usize) -> String {
 +        let mut out = [0; 64];
-+        let n = wrap(text.as_bytes(), w, lines, |_| 1, &mut out);
++        let letters = text.split_inclusive(|_| true).map(|c| (c.as_bytes(), i32::from(c != "\n")));
++        let n = wrap(letters, 1, w, lines, &mut out);
 +        String::from_utf8(out[..n].to_vec()).unwrap()
 +    }
 +
@@ -590,10 +614,10 @@ index 0000000..91f3f07
 +        assert_eq!(short("aaaaaaaaaaaaaaa", 5, 2), "aaaaa\naaaa…");
 +        assert_eq!(short("ну aaaaaaaa", 5, 9), "ну\naaaaa\naaa");
 +        assert!(short(&"слово ".repeat(40), 30, 20).ends_with('…'));
-+        // обірваний посередині символ не показуємо
-+        let mut out = [0; 64];
-+        let n = wrap(&"так".as_bytes()[..5], 9, 1, |_| 1, &mut out);
-+        assert_eq!(&out[..n], "та".as_bytes());
++        // картинка з двох кодів не розривається
++        let (flags, mut out) = ("🇺🇦".repeat(4), [0; 64]);
++        let n = wrap(flags.as_bytes().chunks(8).map(|flag| (flag, 2)), 1, 5, 9, &mut out);
++        assert_eq!(&out[..n], "🇺🇦🇺🇦\n🇺🇦🇺🇦".as_bytes());
 +    }
 +
 +    #[test]
@@ -657,6 +681,15 @@ index 0000000..91f3f07
 +                assert!((0..talk.count).any(|k| talk.seen(k, y).1));
 +            }
 +        }
++    }
++
++    #[test]
++    fn what_is_not_drawn() {
++        assert_eq!(whole(&"так".as_bytes()[..5]), "та".as_bytes());
++        let kinds = |text: &str| text.chars().map(|c| kind(c as u32)).collect::<Vec<_>>();
++        assert_eq!(kinds("\u{2068}\u{200E}\u{FEFF}\r"), [Kind::Nothing; 4]);
++        assert_eq!(kinds("\u{A0}\t \u{2009}\u{3000}\u{2800}"), [Kind::Space; 6]);
++        assert_eq!(kinds("я1…♡🍞\n"), [Kind::Seen, Kind::Seen, Kind::Seen, Kind::Seen, Kind::Seen, Kind::Line]);
 +    }
 +}
 diff --git a/fw/wp2-core/src/emoji.rs b/fw/wp2-core/src/emoji.rs

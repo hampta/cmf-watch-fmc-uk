@@ -8,11 +8,12 @@
 use core::ffi::c_void;
 use core::mem::{size_of, transmute};
 use wp2_core::cards::{FOCUS, PRELOAD};
-use wp2_core::dial::{self, grey, mix, place, List, Part, Talk, ALL, PARTS, PITCH, SIDE, UNIT, VIEW};
+use wp2_core::dial::{self, grey, mix, place, Kind, List, Part, Talk, ALL, PARTS, PITCH, SIDE, UNIT, VIEW};
 use wp2_core::layout::stub_ram;
 use wp2_core::load::sync_psram;
 use wp2_core::notes::{digest, ENTRIES};
 use wp2_stub::accent::system;
+use wp2_stub::emoji::wp2_txt_next;
 use wp2_stub::font::{TEXT24, TEXT28};
 use wp2_stub::shade::*;
 use wp2_stub::stock::*;
@@ -266,55 +267,126 @@ fn height(o: Obj) -> i32 {
     at(BOTTOM) - at(TOP) + 1
 }
 
-/// Ширина символу у шрифті; `None`, якщо його там немає. Емодзі однакові, невидимі знаки місця не займають.
-fn advance(font: &FontFile, c: char) -> Option<i32> {
-    match c {
-        '\u{200B}'..='\u{200F}' | '\u{FE00}'..='\u{FE0F}' => return Some(0),
-        '\u{2190}'..='\u{2E7F}' | '\u{1F000}'.. => return Some(32),
-        _ => {}
+/// Текст лише з того, що годинник уміє намалювати.
+struct Text {
+    bytes: [u8; BUFFER],
+    len: usize,
+}
+/// повідомлення разом із новими рядками
+const BUFFER: usize = 0x100;
+
+impl core::ops::Deref for Text {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes[..self.len]
     }
-    // сам шрифт замість відсутнього символу мовчки віддає порожнє місце, тому спершу питаємо таблицю символів
-    let [file, cache] = unsafe { *(font[7] as *const [u32; 2]) };
-    let table = unsafe { *((file + 0xAC) as *const [u32; 2]) };
-    if call!(GLYPH_ID, fn(u32, u32, u32, u32) -> u32)(cache, table[0], table[1], c as u32) == 0 {
-        return None;
+}
+
+impl Text {
+    const EMPTY: Text = Text { bytes: [0; BUFFER], len: 0 };
+
+    /// Останній байт завжди нуль: текст читає і стоковий код.
+    fn push(&mut self, letter: &[u8]) {
+        if let Some(to) = self.bytes[..BUFFER - 1].get_mut(self.len..self.len + letter.len()) {
+            to.copy_from_slice(letter);
+            self.len += letter.len();
+        }
+    }
+
+    /// Символи та їхні коди. Картинку з кількох кодів FMC віддає як один.
+    fn letters(&self) -> impl Iterator<Item = (&[u8], u32)> {
+        let mut at = 0u32;
+        core::iter::from_fn(move || {
+            let from = at as usize;
+            if from >= self.len {
+                return None;
+            }
+            let code = wp2_txt_next(self.bytes.as_ptr(), &mut at);
+            let to = (at as usize).clamp(from + 1, self.len);
+            at = to as u32;
+            Some((&self.bytes[from..to], code))
+        })
+    }
+}
+
+/// Ширина символу у шрифті; `None`, якщо його там немає.
+fn advance(font: &FontFile, code: u32) -> Option<i32> {
+    // сам шрифт замість відсутньої літери мовчки віддає порожнє місце, тому спершу питаємо таблицю символів
+    if code <= LAST_LETTER {
+        let [file, cache] = unsafe { *(font[7] as *const [u32; 2]) };
+        let table = unsafe { *((file + 0xAC) as *const [u32; 2]) };
+        if call!(GLYPH_ID, fn(u32, u32, u32, u32) -> u32)(cache, table[0], table[1], code) == 0 {
+            return None;
+        }
     }
     let find: extern "C" fn(*const u32, *mut u32, u32, u32) -> bool = unsafe { transmute(font[0] as usize) };
     let mut glyph = [0u32; 8]; // lv_font_glyph_dsc_t: шрифт, ширина u16
-    find(font.as_ptr(), glyph.as_mut_ptr(), c as u32, 0).then_some(glyph[1] as i32 & 0xFFFF)
+    find(font.as_ptr(), glyph.as_mut_ptr(), code, 0).then_some(glyph[1] as i32 & 0xFFFF).filter(|&w| w > 0)
 }
+/// усе, що далі, стокова прошивка шукає у шрифті емодзі
+const LAST_LETTER: u32 = 0x1F2FF;
 
-fn has(font: &FontFile, text: &[u8]) -> bool {
-    dial::chars(text).all(|c| c < ' ' || advance(font, c).is_some())
-}
-
-/// Шрифт `font` або, коли в ньому чогось бракує, WIDE.
-fn font_for(s: &mut State, font: usize, text: &[u8]) -> usize {
-    let font = if s.open[font] && has(&s.fonts[font], text) { font } else { WIDE };
+fn load(s: &mut State, font: usize) -> bool {
     if !s.open[font] {
         s.open[font] = open_font(&mut s.fonts[font], FILES[font]);
     }
-    font
+    s.open[font]
 }
 
-/// текст повідомлення разом із новими рядками
-const BUFFER: usize = 0x100;
-
-/// Розбиває текст на рядки завширшки `w`, не більше ніж `lines`. Повертає довжину і шрифт, у якому є всі символи.
+/// Прибирає те, чого не намалювати: керівні символи, зайві пробіли, літери, яких немає в жодному шрифті.
+/// Повертає і шрифт: `font`, а коли в ньому чогось бракує, WIDE.
 #[inline(never)]
-fn wrap(s: &mut State, font: usize, text: &[u8], w: i32, lines: usize, out: &mut [u8; BUFFER]) -> (usize, usize) {
-    let font = font_for(s, font, text);
-    let (file, open) = (s.fonts[font], s.open[font]);
-    (dial::wrap(text, w, lines, |c| if open { advance(&file, c).unwrap_or(32) } else { 24 }, out), font)
+fn clean(s: &mut State, font: usize, text: &[u8]) -> (Text, usize) {
+    let mut raw = Text::EMPTY;
+    raw.push(dial::whole(text));
+    let (mut out, mut used) = (Text::EMPTY, if load(s, font) { font } else { WIDE });
+    let mut gap: &[u8] = b"";
+    for (letter, code) in raw.letters() {
+        match dial::kind(code) {
+            Kind::Nothing => {}
+            Kind::Line => gap = b"\n",
+            Kind::Space if gap.is_empty() => gap = b" ",
+            Kind::Space => {}
+            Kind::Seen => {
+                if used == WIDE || advance(&s.fonts[font], code).is_none() {
+                    if !load(s, WIDE) || advance(&s.fonts[WIDE], code).is_none() {
+                        continue;
+                    }
+                    used = WIDE;
+                }
+                if out.len > 0 {
+                    out.push(gap);
+                }
+                gap = b"";
+                out.push(letter);
+            }
+        }
+    }
+    if out.is_empty() {
+        // буває, що телефон надсилає саму назву
+        out.push(if font == NAME { "Без назви" } else { "Без тексту" }.as_bytes());
+    }
+    (out, used)
+}
+
+/// Розбиває текст на рядки завширшки `w`, не більше ніж `lines`.
+#[inline(never)]
+fn wrap(s: &State, font: usize, text: &Text, w: i32, lines: usize) -> Text {
+    let file = &s.fonts[font];
+    let wide = |code: u32| if s.open[font] { advance(file, code).unwrap_or(0) } else { 24 };
+    let mut out = Text::EMPTY;
+    let letters = text.letters().map(|(letter, code)| (letter, if code == 0x0A { 0 } else { wide(code) }));
+    out.len = dial::wrap(letters, wide('…' as u32), w, lines, &mut out.bytes[..BUFFER - 1]);
+    out
 }
 
 /// Не більше ніж `lines` рядків завширшки `w`: що не вмістилося, заміняють три крапки.
 #[inline(never)]
 fn say_lines(s: &mut State, o: Obj, font: usize, text: &[u8], w: i32, lines: usize) {
-    let mut line = [0u8; BUFFER];
-    let (n, font) = wrap(s, font, text, w, lines, &mut line);
+    let (text, font) = clean(s, font, text);
+    let line = wrap(s, font, &text, w, lines);
     resize(o, w, if lines > 1 { CONTENT } else { LINE + TAIL });
-    say(s, o, font, &line[..n]);
+    say(s, o, font, &line);
 }
 
 /// Порожній напис завширшки `w`, далі його заповнює `say`.
@@ -330,7 +402,6 @@ fn words(parent: Obj, w: i32, color: u32, centered: bool) -> Obj {
 
 #[inline(never)]
 fn say(s: &mut State, o: Obj, font: usize, text: &[u8]) {
-    let font = font_for(s, font, text);
     if s.open[font] {
         style(o, LV_STYLE_TEXT_FONT, s.fonts[font].as_ptr() as u32, 0);
     }
@@ -355,12 +426,6 @@ fn name(i: usize, out: &mut [u8; 0x3C]) -> usize {
     let n = title.len().min(out.len());
     out[..n].copy_from_slice(&title[..n]);
     n
-}
-
-/// Текст повідомлення. Буває, що телефон надсилає саму назву.
-fn body(i: u8) -> &'static [u8] {
-    let text = dial::body(&list()[usize::from(i)]);
-    if text.iter().all(|&b| b <= b' ') { "Без тексту".as_bytes() } else { text }
 }
 
 /// Кружечок із літерою; літера — його нащадок.
@@ -796,7 +861,7 @@ fn fill_row(s: &mut State, slot: usize, i: usize, near: bool) {
     let mut who = [0; 0x3C];
     let n = name(newest.into(), &mut who);
     let who = &who[..n];
-    let body = body(newest);
+    let body = dial::body(&list()[usize::from(newest)]);
     let width = if near { WIDTH } else { 212 };
 
     initial(s, row.avatar, who);
@@ -889,26 +954,11 @@ fn open(s: &mut State, from: &[u8]) {
     draw_talk(s);
 }
 
-/// Повідомлення, розбите на рядки, з нулем у кінці; висота рядка; шрифт.
+/// Повідомлення, розбите на рядки; висота рядка; шрифт.
 #[inline(never)]
-fn message_lines(s: &mut State, i: u8) -> (MessageText, i32, usize) {
-    let mut text = MessageText { bytes: [0; BUFFER], len: 0 };
-    let body = body(i);
-    let (len, font) = wrap(s, BODY, body, TEXT_W, dial::MOST_LINES, &mut text.bytes);
-    text.len = len;
-    (text, FILES[font].1 as i32, font)
-}
-
-struct MessageText {
-    bytes: [u8; BUFFER],
-    len: usize,
-}
-
-impl core::ops::Deref for MessageText {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] {
-        &self.bytes[..self.len]
-    }
+fn message_lines(s: &mut State, i: u8) -> (Text, i32, usize) {
+    let (text, font) = clean(s, BODY, dial::body(&list()[usize::from(i)]));
+    (wrap(s, font, &text, TEXT_W, dial::MOST_LINES), FILES[font].1 as i32, font)
 }
 
 /// Рамка `slot` показує смугу `k`.
