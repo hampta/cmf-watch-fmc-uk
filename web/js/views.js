@@ -1,16 +1,19 @@
-// Три екрани: збірка (огляд), частини, шрифти.
-import { addFont, blocked, change, chosen, config, font, fonts, parts, sameSet, SETS } from "./config.js";
-import { build } from "./builder.js";
+// Чотири екрани: збірка (огляд), частини, шрифти, швидкі відповіді.
+import { addFont, blocked, change, chosen, config, customReplies, font, fonts, parts, sameSet, SETS, syncReplies } from "./config.js";
+import { build, invalidateIfChanged } from "./builder.js";
 import { $, make } from "./dom.js";
 import { stock } from "./stock.js";
 import { load, show } from "./watch.js";
 
 const REPOSITORY = "https://github.com/hampta/cmf-watch-fmc-uk";
-export const TITLES = { "": "Своя прошивка", parts: "Частини", fonts: "Шрифти" };
+export const TITLES = { "": "Своя прошивка", parts: "Частини", fonts: "Шрифти", replies: "Швидкі відповіді" };
 let problem = ""; // чому не підійшов свій шрифт
 let figures = false; // на екрані шрифтів вибираємо цифри, а не текст
+const encoder = new TextEncoder();
+const REPLY_BUDGET = 430; // приблизний запас у TextRoom для 7 відповідей (разом із завершальними нулями)
 
 const fontName = (id) => font(id)?.name ?? "Inter";
+const replyBytes = (list) => list.reduce((sum, text) => sum + encoder.encode(text).length + 1, 0);
 
 function open(title, value, action, bad = false) {
   return make("button", { type: "button", className: `open${bad ? " bad" : ""}`, onclick: action },
@@ -30,13 +33,15 @@ function overview() {
     })));
   const same = config.text === config.figures;
   const faces = same ? fontName(config.text) : `${fontName(config.text)}, цифри ${fontName(config.figures)}`;
+  const repliesLabel = customReplies() ? "змінені" : "типові";
   const details = make("div", { className: "details" },
     open("Частини", `${chosen().length} з ${parts.length}`, () => change({ view: "parts" })),
     open("Шрифти", faces, () => change({ view: "fonts" })),
+    open("Швидкі відповіді", repliesLabel, () => change({ view: "replies" })),
     open("Стоковий образ", stock.note, () => $("stock").click(), stock.bad));
   return [result(), sets, details, make("footer", {},
     make("p", {}, "Лише для CMF Watch Pro 2. Збирається в цьому браузері, образ нікуди не надсилається."),
-    make("p", {}, "На справжньому годиннику перевірено лише повну збірку з Inter. Стоковим образом можна повернутися назад."),
+    make("p", {}, "На справжньому годиннику перевірено лише попередні збірки з Inter. Стоковим образом можна повернутися назад."),
     make("p", {}, make("a", { href: `${REPOSITORY}#встановити` }, "Як встановити"), make("a", { href: REPOSITORY }, "Код і ліцензії")))];
 }
 
@@ -88,8 +93,34 @@ function fontList() {
     open("Додати свій TTF або OTF", problem || "З українськими літерами, можна кілька накреслень одразу", () => $("own").click(), Boolean(problem))];
 }
 
-export const VIEWS = { "": overview, parts: partList, fonts: fontList };
-export const firstScene = () => (config.view === "fonts" && !figures ? "messages" : config.view === "parts" ? parts[0].name : "face");
+function repliesList() {
+  const used = replyBytes(config.replies);
+  const meter = make("p", { className: `reply-meter${used > REPLY_BUDGET ? " bad" : ""}` },
+    `Використано ${used} з ~${REPLY_BUDGET} байтів (точна перевірка під час збірки)`);
+  const rows = config.replies.map((text, index) => {
+    const input = make("input", {
+      type: "text",
+      className: "reply-input",
+      value: text,
+      maxLength: 100,
+      oninput: (event) => {
+        const next = [...config.replies];
+        next[index] = event.target.value;
+        syncReplies(next);
+        invalidateIfChanged();
+        const n = replyBytes(next);
+        meter.textContent = `Використано ${n} з ~${REPLY_BUDGET} байтів (точна перевірка під час збірки)`;
+        meter.classList.toggle("bad", n > REPLY_BUDGET);
+        show("replies");
+      },
+    });
+    return make("label", { className: "reply-row" }, make("small", {}, `Відповідь ${index + 1}`), input);
+  });
+  return [meter, make("fieldset", { className: "replies" }, make("legend", { className: "hidden" }, "7 відповідей"), ...rows)];
+}
+
+export const VIEWS = { "": overview, parts: partList, fonts: fontList, replies: repliesList };
+export const firstScene = () => (config.view === "replies" ? "replies" : config.view === "fonts" && !figures ? "messages" : config.view === "parts" ? parts[0].name : "face");
 
 const WEIGHTS = [[/thin|hairline/i, 100], [/(extra|ultra)[-_ ]?light/i, 200], [/light/i, 300], [/semi[-_ ]?bold|demi/i, 600],
   [/(extra|ultra)[-_ ]?bold|black|heavy/i, 800], [/medium/i, 500], [/bold/i, 700]];

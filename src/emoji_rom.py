@@ -88,6 +88,9 @@ def build(single: dict[int, str], composed: dict[tuple[int, ...], str]) -> bytes
     art |= dict.fromkeys(SKIN_TONES, BLANK)
     if emoji.MISSING not in art:  # сіра рамка замість емодзі, яких немає
         art[emoji.MISSING] = emoji_art.pack(emoji_art.from_watch(emoji.missing()), 4)
+    largest = max(len(blob) for blob in art.values())
+    if largest > 1024:
+        raise ValueError(f"найбільший символ {largest} байтів, а читач бере не більше 1024")
 
     codes = sorted(art)
     count = len(codes)

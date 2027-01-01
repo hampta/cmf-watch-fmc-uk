@@ -14,14 +14,15 @@ def family(files) -> typeface.Family | None:
     return typeface.Family({int(weight): bytes(data) for weight, data in files}) if files else None
 
 
-def build(chosen: str, text, figures, say) -> bytes:
+def build(chosen: str, text, figures, replies: str, say) -> bytes:
     kit = ROOT / "kit"
     tools = image.Kit(
         program.Stub.read(kit), (kit / "emoji.rom").read_bytes(), (kit / "loader.wp2app").read_bytes()
     )
     text, figures = family(text), family(figures)
     fonts = typeface.Fonts(text, figures) if text or figures else None
+    custom_replies = json.loads(replies) if replies else None
     stock = ROOT / "stock.bin"
     data = stock.read_bytes()
     stock.unlink()
-    return image.build(data, tools, frozenset(json.loads(chosen)), fonts, say)
+    return image.build(data, tools, frozenset(json.loads(chosen)), fonts, say, custom_replies)

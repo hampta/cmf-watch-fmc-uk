@@ -10,7 +10,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-OURS = ("container", "glyphs", "image", "parts", "program", "resources", "strings", "typeface")
+OURS = ("container", "dotfont", "glyphs", "image", "parts", "program", "resources", "strings", "typeface")
 SDK = ("__init__", "aboutlabel", "bitfont", "emoji", "firmware", "icon")
 RAW = "https://raw.githubusercontent.com/google/fonts"
 
@@ -49,9 +49,15 @@ def main(web: Path, sdk: Path, site: Path, cache: Path, commit: str) -> None:
         font["files"] = files
 
     sys.path.insert(0, str(source / "src"))
+    sys.path.insert(0, str(sdk / "src"))
     import parts
+    import program
 
-    catalog = {"parts": [part._asdict() for part in parts.PARTS], "fonts": fonts}
+    catalog = {
+        "parts": [part._asdict() for part in parts.PARTS],
+        "fonts": fonts,
+        "replies": list(program.QUICK_REPLIES),
+    }
     (site / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False))
 
 

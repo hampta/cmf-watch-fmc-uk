@@ -1,13 +1,15 @@
 """Розділи ресурсів: `res.bin` (`/NAND:A`) з українською мовою замість болгарської і `fonts.bin` (`/NAND:C`)
-зі шрифтом сповіщень.
+зі шрифтом сповіщень (і хвостом картинок емодзі, якщо частину `emoji` увімкнено).
 """
 
 import re
 import struct
+from collections.abc import Sequence
 from pathlib import Path
 
 from wp2apps import bitfont, firmware
 
+import dotfont
 import glyphs
 import strings
 import typeface
@@ -15,6 +17,7 @@ import typeface
 TEXTS = Path(__file__).resolve().parents[1] / "text" / "uk.txt"
 QUOTES = set("‘’“”")  # у стокових шрифтах завширшки з ієрогліф: «зв’ язок»
 ALPHABET = "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯабвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+CYCLE_DATE_STRINGS = (170, 172, 174)
 
 # сповіщення пишуть люди, тож у їхніх шрифтах потрібна вся кирилиця, латиниця з діакритикою і звичайні знаки
 MESSAGE_FONTS = ("font24m.font", "font28m.font", "font32m.font")
@@ -31,7 +34,13 @@ LANGUAGE_NAME = 313  # номер рядка з назвою мови: "Бълг
 FORMAT = re.compile(r"%[-+0#]*\d*(?:\.\d+)?(?:hh|h|ll|l)?[a-zA-Z%]")
 
 
-def build(stock: bytes, chosen: frozenset[str], loader: bytes, fonts: typeface.Fonts | None) -> bytes:
+def build(
+    stock: bytes,
+    chosen: frozenset[str],
+    loader: bytes,
+    fonts: typeface.Fonts | None,
+    replies: Sequence[str] | None = None,
+) -> bytes:
     """Повертає новий `res.bin`.
 
     `loader`: пакет App Loader, який прошивка сама ставить під час запуску. `fonts`: шрифти замість Inter.
@@ -42,12 +51,21 @@ def build(stock: bytes, chosen: frozenset[str], loader: bytes, fonts: typeface.F
     texts = read_texts() if "ukrainian" in chosen else {}
     if texts:
         check(texts, files["bt_watch.eng"])
+        if "dates" in chosen:
+            for number in CYCLE_DATE_STRINGS:
+                texts[number] = texts[number].replace("%04u-%02u-%02u", "%02u.%02u.%04u")
+        else:
+            for number in CYCLE_DATE_STRINGS:
+                texts[number] = texts[number].replace("%04u-%02u-%02u", "%04u/%02u/%02u")
         files = add_language(files, texts)
+    extra_reply_chars = set("".join(replies)) if replies else set()
     # підписи екранів FMC українські за будь-якої мови
-    add_letters(files, set("".join(texts.values())) | set(ALPHABET))
+    add_letters(files, set("".join(texts.values())) | set(ALPHABET) | extra_reply_chars)
     messages = {name: files[name] for name in MESSAGE_FONTS}
     add_letters(messages, MESSAGE_LETTERS)
     files |= messages
+    if "ukrainian" in chosen and "font36n.font" in files:
+        files["font36n.font"] = dotfont.extend(files["font36n.font"])
     if fonts:
         files = typeface.replace(files, fonts)
     if "loader" in chosen:
@@ -55,8 +73,8 @@ def build(stock: bytes, chosen: frozenset[str], loader: bytes, fonts: typeface.F
     return pack(files)
 
 
-def notification_font(stock: bytes, fonts: typeface.Fonts | None) -> bytes:
-    """Розділ `fonts.bin` зі шрифтом сповіщень: вузькі лапки й апостроф, а ще «ʼ» і «₴», яких не було."""
+def notification_font(stock: bytes, fonts: typeface.Fonts | None, emoji_ext: bytes | None = None) -> bytes:
+    """Розділ `fonts.bin` зі шрифтом сповіщень і хвостом картинок емодзі (якщо `emoji_ext` передано)."""
     files = firmware.sdfs_files(stock)
     if pack(files) != stock:
         raise ValueError("не вдалося відтворити стоковий fonts.bin байт у байт")
@@ -64,6 +82,8 @@ def notification_font(stock: bytes, fonts: typeface.Fonts | None) -> bytes:
         files = typeface.replace(files, fonts)
     else:
         add_letters(files, set(ALPHABET) | QUOTES | set("ʼ₴"))
+    if emoji_ext is not None:
+        files["emoji28.font"] = emoji_ext
     result = pack(files)
     if len(result) > len(stock):
         raise ValueError(f"fonts.bin завеликий: {len(result)}, а стоковий {len(stock)}")

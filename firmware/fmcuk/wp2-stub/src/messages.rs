@@ -7,18 +7,21 @@
 
 use core::ffi::c_void;
 use core::mem::{size_of, transmute};
+use wp2_core::air_alert::{self, Alert};
 use wp2_core::cards::{FOCUS, PRELOAD};
-use wp2_core::dial::{self, grey, mix, place, Kind, List, Part, Talk, ALL, PARTS, PITCH, SIDE, UNIT, VIEW};
+use wp2_core::dial::{self, grey, mix, place, Kind, Part, Talk, ALL, MAX_ENTRIES, PARTS, PITCH, SIDE, UNIT, VIEW};
 use wp2_core::layout::stub_ram;
 use wp2_core::load::sync_psram;
-use wp2_core::notes::{digest, ENTRIES};
+use wp2_core::notes::digest;
 use wp2_stub::accent::system;
 use wp2_stub::emoji::wp2_txt_next;
 use wp2_stub::font::{TEXT24, TEXT28};
 use wp2_stub::shade::*;
 use wp2_stub::stock::*;
+use wp2_stub::uk::{part_on, PART_ALERT, PART_OTP};
 
-const LIST: *const List = 0x3800_BFD4 as *const _;
+use crate::history;
+
 const BOX: u32 = 0x105;
 
 // екран: повідомлення view_manager
@@ -36,7 +39,6 @@ const TOP: usize = 0x18;
 const BOTTOM: usize = 0x20;
 
 const MSGBOX_CLOSE: usize = 0x101B_9EF7;
-const DELETE_MESSAGE: usize = 0x100C_482D; // (місце від найновішого)
 const CONTACT: usize = 0x101A_E9EB; // (номер, ім'я[32]) -> чи є в контактах
 const GESTURES: usize = 0x1018_2239; // які жести екрана дозволені, біти 1..=4: униз, угору, ліворуч, праворуч
 const ALL_GESTURES: u32 = 0x1E;
@@ -73,9 +75,43 @@ const WHITE: u32 = 0xFFFF;
 const SOFT: u32 = 0xA534; // сусіди на барабані й годинник
 const GREY: u32 = 0x738E;
 const DISC: u32 = 0x39C7; // кружечок із літерою
+const ALERT_DISC: u32 = 0xD0C4;
+const CLEAR_DISC: u32 = 0x2528;
 const SURFACE_V: i32 = 27; // графітова картка, #1B1B1D
 const SURFACE_FAR: i32 = 16;
 const RADIUS: i32 = 30;
+
+const fn rgb565(r: u32, g: u32, b: u32) -> u16 {
+    ((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)) as u16
+}
+
+fn entry_alert(i: usize) -> Option<Alert> {
+    if !part_on(PART_ALERT) {
+        return None;
+    }
+    let e = &list()[i];
+    air_alert::read(dial::title(e), dial::body(e))
+}
+
+fn band_color(alert: Option<Alert>, near: i32) -> u16 {
+    match alert {
+        Some(Alert::Raid | Alert::Threat) => {
+            if near > UNIT / 2 { rgb565(0x4A, 0x10, 0x14) } else { rgb565(0x2A, 0x09, 0x0C) }
+        }
+        Some(Alert::Clear) => {
+            if near > UNIT / 2 { rgb565(0x10, 0x3A, 0x1E) } else { rgb565(0x09, 0x22, 0x11) }
+        }
+        None => grey(mix(SURFACE_FAR, SURFACE_V, near)),
+    }
+}
+
+fn disc_color(alert: Option<Alert>) -> u32 {
+    match alert {
+        Some(Alert::Raid | Alert::Threat) => ALERT_DISC,
+        Some(Alert::Clear) => CLEAR_DISC,
+        None => DISC,
+    }
+}
 
 macro_rules! call {
     ($addr:expr, fn($($t:ty),*) $(-> $r:ty)?) => {
@@ -83,8 +119,8 @@ macro_rules! call {
     };
 }
 
-fn list() -> &'static List {
-    unsafe { &*LIST }
+fn list() -> &'static [dial::Entry] {
+    history::list()
 }
 
 // --- шрифти -------------------------------------------------------------------
@@ -179,7 +215,7 @@ struct State {
     pressed: bool,
     /// підтвердження на екрані, потім цей таймер його прибере
     done: *mut u8,
-    people: [(u8, u8); ENTRIES],
+    people: [(u8, u8); MAX_ENTRIES],
     count: usize,
     rows: [Row; ROWS],
 }
@@ -470,15 +506,12 @@ fn digest_all() -> u32 {
 }
 
 fn forget(i: usize) {
-    call!(DELETE_MESSAGE, fn(u32) -> i32)(list()[i][0].into());
+    history::forget(i);
 }
 
 /// Прибирає зі списку все від того, хто написав `i`.
 fn read_all(i: usize) {
-    let who = list()[i];
-    while let Some(next) = dial::newest_first(list()).find(|&n| dial::title(&list()[n]) == dial::title(&who)) {
-        forget(next);
-    }
+    history::read_all(i);
 }
 
 fn gestures(allowed: u32) {
@@ -827,7 +860,8 @@ fn put_row(s: &mut State, slot: usize, i: usize, at: i32) {
         fill_row(s, slot, i, near);
     }
     let (top, bottom) = (p.y - p.half, p.y + p.half);
-    dial::band(pixels(s), top, bottom, mix(26, 34, p.near), grey(mix(SURFACE_FAR, SURFACE_V, p.near)), ALL);
+    let alert = entry_alert(usize::from(s.people[i].0));
+    dial::band(pixels(s), top, bottom, mix(26, 34, p.near), band_color(alert, p.near), ALL);
     if at.abs() > EDGE {
         return;
     }
@@ -865,6 +899,7 @@ fn fill_row(s: &mut State, slot: usize, i: usize, near: bool) {
     let width = if near { WIDTH } else { 212 };
 
     initial(s, row.avatar, who);
+    style(row.avatar, LV_STYLE_BG_COLOR, disc_color(entry_alert(usize::from(newest))), 0);
     style(row.name, LV_STYLE_TEXT_COLOR, if near { WHITE } else { SOFT }, 0);
     // поруч із числом ім'я коротше
     say_lines(s, row.name, NAME, who, if count > 1 { width - 60 } else { width }, 1);
@@ -883,11 +918,13 @@ fn fill_row(s: &mut State, slot: usize, i: usize, near: bool) {
 
 fn talk(s: &mut State, newest: usize) {
     s.talk_title.copy_from_slice(&list()[newest][8..0x44]);
-    let mut from = [0u8; ENTRIES];
+    let mut from = [0u8; MAX_ENTRIES];
     let mut n = 0;
     for i in dial::same(list(), newest) {
-        from[n] = i as u8;
-        n += 1;
+        if n < MAX_ENTRIES {
+            from[n] = i as u8;
+            n += 1;
+        }
     }
     // найстаріше вгорі, як у месенджерах
     from[..n].reverse();
@@ -895,22 +932,53 @@ fn talk(s: &mut State, newest: usize) {
     on(s, s.scroller, SCROLL, scrolled);
 }
 
+#[inline(never)]
+fn otp_badge(page: Obj, entry_idx: usize) -> bool {
+    if !part_on(PART_OTP) {
+        return false;
+    }
+    let e = &list()[entry_idx];
+    let Some((digits, n)) = dial::otp(dial::title(e), dial::body(e)) else {
+        return false;
+    };
+    let (on, ink) = system();
+    let pill = boxed(page, 210, 42, 21, on.into());
+    align(pill, TOP_MID, 0, 54);
+    let prefix = "Код: ".as_bytes();
+    let mut buf = [0u8; 24];
+    buf[..prefix.len()].copy_from_slice(prefix);
+    buf[prefix.len()..prefix.len() + n].copy_from_slice(&digits[..n]);
+    let lbl = label(pill, &TEXT24, &buf[..prefix.len() + n + 1]);
+    style(lbl, LV_STYLE_TEXT_COLOR, ink.into(), 0);
+    align(lbl, CENTER, 0, 0);
+    true
+}
+
 /// Повідомлення `from` однієї людини: ім'я, самі повідомлення, «Прочитано». Видно одразу останнє.
 fn open(s: &mut State, from: &[u8]) {
+    let newest = usize::from(from[from.len() - 1]);
     let mut who = [0; 0x3C];
-    let n = name(from[from.len() - 1].into(), &mut who);
+    let n = name(newest, &mut who);
     let who = &who[..n];
-    let circle = avatar(s.page, 48);
-    align(circle, TOP_MID, 0, 14);
-    initial(s, circle, who);
-    if from.len() > 1 {
-        let (badge, count) = counter(s.page);
-        move_to(badge, MIDDLE + 32, 20);
-        put_count(badge, count, from.len() as u8);
+    let has_otp = otp_badge(s.page, newest);
+    if has_otp {
+        let title = words(s.page, 290, WHITE, true);
+        say_lines(s, title, SMALL, who, 290, 1);
+        align(title, TOP_MID, 0, 14);
+    } else {
+        let circle = avatar(s.page, 48);
+        align(circle, TOP_MID, 0, 14);
+        initial(s, circle, who);
+        style(circle, LV_STYLE_BG_COLOR, disc_color(entry_alert(newest)), 0);
+        if from.len() > 1 {
+            let (badge, count) = counter(s.page);
+            move_to(badge, MIDDLE + 32, 20);
+            put_count(badge, count, from.len() as u8);
+        }
+        let title = words(s.page, 290, WHITE, true);
+        say_lines(s, title, NAME, who, 290, 1);
+        align(title, TOP_MID, 0, 63);
     }
-    let title = words(s.page, 290, WHITE, true);
-    say_lines(s, title, NAME, who, 290, 1);
-    align(title, TOP_MID, 0, 63);
 
     let o = scroller(s, VIEW, 1);
     for frame in &mut s.texts {
@@ -1002,7 +1070,8 @@ fn draw_talk(s: &mut State) {
         let line = (bottom - top - 2 * INSET) / i32::from(s.parts[k].lines).max(1);
         let room = (VIEW.1 - VIEW.0 - (top + INSET - y)).max(0);
         resize(frame, TEXT_W, if bottom - y > VIEW.1 - VIEW.0 { room / line * line } else { bottom - top - INSET });
-        let surface = grey(if whole { SURFACE_V } else { SURFACE_FAR });
+        let alert = entry_alert(usize::from(s.parts[k].message));
+        let surface = band_color(alert, if whole { UNIT } else { 0 });
         dial::band(pixels(s), top - y + VIEW.0, bottom - y + VIEW.0, RADIUS, surface, VIEW);
     }
     for (&frame, used) in s.texts.iter().zip(used) {

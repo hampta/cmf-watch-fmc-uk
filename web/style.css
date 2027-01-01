@@ -80,6 +80,12 @@ h1 { font-size: 24px; line-height: 1.2; font-weight: 600; margin-right: auto; }
 .month { display: grid; grid-template-columns: repeat(7, 1.75em); gap: .2em; text-align: center; font-size: .95em; }
 .today { border-radius: 50%; }
 .emoji { font-size: 2.3em; line-height: 1.5; }
+.torch { position: absolute; inset: 0; background: #ff1818; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 14%; }
+.replies { display: grid; gap: 10px; }
+.reply-row { display: grid; gap: 4px; }
+.reply-input { width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; color: var(--text); }
+.reply-meter { color: var(--soft); font-size: 14px; }
+.reply-meter.bad { color: var(--bad); }
 
 /* екрани */
 main[inert] { opacity: .5; }

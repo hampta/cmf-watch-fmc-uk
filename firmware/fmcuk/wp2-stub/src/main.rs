@@ -4,6 +4,8 @@
 
 mod alert;
 mod color;
+mod flashlight;
+mod history;
 mod messages;
 mod workout;
 
@@ -53,10 +55,10 @@ extern "C" fn grid(view: *mut u8) -> i32 {
     result
 }
 
-/// Room for texts of the program that outgrow the old ones; src/build.py writes them here.
+/// Room for texts of the program that outgrow the old ones; src/program.py writes them here.
 #[unsafe(no_mangle)]
 #[used]
-static wp2_texts: [u8; 256] = [0xFF; 256];
+static wp2_texts: [u8; 384] = [0xFF; 384];
 
 /// The upgrade screen's own two fonts have only the letters of the stock's texts; src/program.py makes these their
 /// fallbacks.

@@ -1,5 +1,5 @@
 // Запускає ../worker.js і тримає зібраний образ, поки вибір не змінився.
-import { chosen, config, font, onChange, parts } from "./config.js";
+import { chosen, config, customReplies, font, onChange, parts } from "./config.js";
 import { hex } from "./dom.js";
 
 export const build = { running: false, step: 0, says: "", result: undefined, error: undefined };
@@ -12,8 +12,9 @@ const fontFiles = (id) => {
 };
 
 export function run(stock, show) {
-  const message = { parts: chosen(), text: fontFiles(config.text), figures: fontFiles(config.figures), stock: stock.slice(0) };
-  const full = message.parts.length === parts.length && !config.text && !config.figures;
+  const replies = customReplies() ? config.replies : null;
+  const message = { parts: chosen(), text: fontFiles(config.text), figures: fontFiles(config.figures), replies, stock: stock.slice(0) };
+  const full = message.parts.length === parts.length && !config.text && !config.figures && !replies;
   const started = performance.now();
   Object.assign(build, { running: true, step: 0, says: "", result: undefined, error: undefined });
   show();
@@ -50,9 +51,11 @@ export function save() {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-const choice = () => JSON.stringify([chosen(), config.text, config.figures]);
-let last = choice();
-onChange(() => {
-  if (choice() !== last) build.result = build.error = undefined; // зібране вже не відповідає вибору
+export function invalidateIfChanged() {
+  if (choice() !== last) build.result = build.error = undefined;
   last = choice();
-});
+}
+
+const choice = () => JSON.stringify([chosen(), config.text, config.figures, config.replies]);
+let last = choice();
+onChange(invalidateIfChanged);

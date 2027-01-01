@@ -36,28 +36,53 @@ index e0214c4..922695f 100644
  /// the stock's danger red (0xD0C4) with them. A picture with no pixel of the exact accent is left as it is, and
 diff --git a/fw/wp2-core/src/air_alert.rs b/fw/wp2-core/src/air_alert.rs
 new file mode 100644
-index 0000000..1ba99e1
+index 0000000..e01d821
 --- /dev/null
 +++ b/fw/wp2-core/src/air_alert.rs
-@@ -0,0 +1,88 @@
-+//! Повідомлення про повітряну тривогу серед сповіщень: за ними годинник вібрує інакше.
+@@ -0,0 +1,151 @@
++//! Повідомлення про повітряну тривогу, швидкі загрози та відбій: за ними годинник вібрує і фарбує плашку.
 +
 +#[derive(Debug, PartialEq, Clone, Copy)]
 +pub enum Alert {
 +    Raid,
++    Threat,
 +    Clear,
 +}
 +
 +/// Що каже повідомлення. Назва й текст шукаються разом: застосунки пишуть «Повітряна тривога» то там, то там.
 +pub fn read(title: &[u8], body: &[u8]) -> Option<Alert> {
 +    let has = |word| contains(title, word) || contains(body, word);
++    let has_word = |word| contains_word(title, word) || contains_word(body, word);
 +    if has("відбій") && (has("тривог") || has("загроз") || only(body, "відбій")) {
-+        Some(Alert::Clear)
-+    } else if has("повітрян") && has("тривог") {
++        return Some(Alert::Clear);
++    }
++    let negated = has("без загроз") || has("не фіксу") || has("не виявл");
++    if !negated
++        && (has("балістич")
++            || has("балістик")
++            || has("артобстріл")
++            || has("ракетн")
++            || has("крилаті ракет")
++            || has("шахед")
++            || has("пуски")
++            || (has("швидкісн") && (has("ціл") || has("загроз") || has("курс") || has("напрям")))
++            || has_word("каб")
++            || has_word("каби")
++            || has_word("кабів")
++            || has_word("бпла")
++            || has_word("рсзв"))
++    {
++        return Some(Alert::Threat);
++    }
++    if has("повітрян") && has("тривог") {
 +        Some(Alert::Raid)
 +    } else {
 +        None
 +    }
++}
++
++fn is_letter(c: char) -> bool {
++    ('\u{400}'..'\u{530}').contains(&c) || c.is_ascii_alphanumeric()
 +}
 +
 +/// Чи є в тексті `word` (малими літерами), байдуже, великими літерами він там чи ні.
@@ -69,9 +94,26 @@ index 0000000..1ba99e1
 +    })
 +}
 +
++/// Пошук цілого слова, щоб короткі абревіатури («каб», «бпла») не спрацьовували всередині інших слів.
++fn contains_word(text: &[u8], word: &str) -> bool {
++    let text = valid(text);
++    let mut prev: Option<char> = None;
++    for (at, ch) in text.char_indices() {
++        let before_ok = prev.is_none_or(|c| !is_letter(c));
++        if before_ok {
++            let mut rest = text[at..].chars().map(small);
++            if word.chars().all(|c| rest.next() == Some(c)) && rest.next().is_none_or(|c| !is_letter(c)) {
++                return true;
++            }
++        }
++        prev = Some(ch);
++    }
++    false
++}
++
 +/// Чи немає в тексті інших літер, крім `word`.
 +fn only(text: &[u8], word: &str) -> bool {
-+    valid(text).chars().map(small).filter(|c| ('\u{400}'..'\u{530}').contains(c) || c.is_ascii_alphanumeric()).eq(word.chars())
++    valid(text).chars().map(small).filter(|&c| is_letter(c)).eq(word.chars())
 +}
 +
 +/// Текст до нуля; недописану останню літеру відкинуто.
@@ -110,13 +152,34 @@ index 0000000..1ba99e1
 +            assert_eq!(check(title, body), Some(Alert::Raid), "{title}: {body}");
 +        }
 +        for (title, body) in [
++            ("Тривога", "Загроза застосування балістичного озброєння"),
++            ("Монітор", "⚠️ Швидкісна ціль на Київ"),
++            ("Повітряні Сили", "Пуски КАБ на Сумщину"),
++            ("Дніпро", "Ударні БпЛА курсом на місто"),
++            ("Канал", "Артобстріл громади"),
++            ("Повітряні Сили", "Балістика з півдня!"),
++        ] {
++            assert_eq!(check(title, body), Some(Alert::Threat), "{title}: {body}");
++        }
++        for (title, body) in [
 +            ("Повітряна тривога", "Відбій тривоги"),
 +            ("Дніпро", "🟢 ВІДБІЙ повітряної тривоги"),
++            ("Повітряні Сили", "Відбій загрози балістики"),
 +            ("Дніпро", "🟢 Відбій!"),
 +        ] {
 +            assert_eq!(check(title, body), Some(Alert::Clear), "{title}: {body}");
 +        }
-+        for (title, body) in [("Олена", "Без тривог"), ("Олена", "відбій, не їдь"), ("Погода", "Повітряна маса"), ("", "")] {
++        for (title, body) in [
++            ("Олена", "Без тривог"),
++            ("Олена", "відбій, не їдь"),
++            ("Погода", "Повітряна маса"),
++            ("Офіс", "Зустріч у кабінеті 4"),
++            ("Майстер", "Потрібен новий кабель"),
++            ("Провайдер", "Швидкісний інтернет підключено"),
++            ("Монітор", "По області без загроз"),
++            ("Монітор", "БпЛА більше не фіксується"),
++            ("", ""),
++        ] {
 +            assert_eq!(check(title, body), None, "{title}: {body}");
 +        }
 +    }
@@ -130,10 +193,10 @@ index 0000000..1ba99e1
 +}
 diff --git a/fw/wp2-core/src/dial.rs b/fw/wp2-core/src/dial.rs
 new file mode 100644
-index 0000000..0f1c6de
+index 0000000..d1ebeff
 --- /dev/null
 +++ b/fw/wp2-core/src/dial.rs
-@@ -0,0 +1,558 @@
+@@ -0,0 +1,677 @@
 +//! Сповіщення на круглому екрані: смуги від краю до краю, барабан зі співрозмовниками і хто що написав.
 +
 +use crate::emoji;
@@ -296,20 +359,27 @@ index 0000000..0f1c6de
 +    u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]])
 +}
 +
++/// Скільки повідомлень тримає розширена історія в PSRAM (у стоці ENTRIES = 10).
++pub const MAX_ENTRIES: usize = 40;
++
 +/// Номери повідомлень у списку, від найновішого.
-+pub fn newest_first(list: &List) -> impl Iterator<Item = usize> + '_ {
-+    (1..=ENTRIES as u8).filter_map(|place| list.iter().position(|entry| entry[0] == place))
++pub fn newest_first<'a>(list: &'a [Entry]) -> impl Iterator<Item = usize> + 'a {
++    let max = list.len().min(MAX_ENTRIES) as u8;
++    (1..=max).filter_map(|place| list.iter().position(|entry| entry[0] == place))
 +}
 +
 +/// Усе від того самого, хто написав повідомлення `i`.
-+pub fn same<'a>(list: &'a List, i: usize) -> impl Iterator<Item = usize> + 'a {
++pub fn same<'a>(list: &'a [Entry], i: usize) -> impl Iterator<Item = usize> + 'a {
 +    newest_first(list).filter(move |&other| title(&list[other]) == title(&list[i]))
 +}
 +
 +/// Хто написав: найновіше повідомлення кожного і скільки їх, від найновішого. Повертає кількість людей.
-+pub fn people(list: &List, out: &mut [(u8, u8); ENTRIES]) -> usize {
++pub fn people(list: &[Entry], out: &mut [(u8, u8)]) -> usize {
 +    let mut n = 0;
 +    for i in newest_first(list) {
++        if n >= out.len() {
++            break;
++        }
 +        if same(list, i).next() == Some(i) {
 +            out[n] = (i as u8, same(list, i).count() as u8);
 +            n += 1;
@@ -349,7 +419,7 @@ index 0000000..0f1c6de
 +pub const LINES: usize = 5;
 +/// Решта рядків не показується: це вже не повідомлення, а стовпчик символів.
 +pub const MOST_LINES: usize = 4 * LINES;
-+pub const PARTS: usize = 4 * ENTRIES;
++pub const PARTS: usize = 40;
 +
 +/// Частина повідомлення, яка займає окрему смугу.
 +#[derive(Debug, PartialEq, Clone, Copy, Default)]
@@ -440,6 +510,101 @@ index 0000000..0f1c6de
 +    match core::str::from_utf8(text) {
 +        Ok(_) => text,
 +        Err(e) => &text[..e.valid_up_to()],
++    }
++}
++
++/// Витягує 4–8-значний код підтвердження (2FA/OTP) із повідомлення.
++/// Відсіює час (`19:10`), дати (`30.12`), телефони, роки та грошові суми (`грн`, `₴`, `$`, `€`).
++pub fn otp(title: &[u8], body: &[u8]) -> Option<([u8; 12], usize)> {
++    fn utf8(raw: &[u8]) -> &str {
++        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
++        let cut = &raw[..end];
++        match core::str::from_utf8(cut) {
++            Ok(s) => s,
++            Err(e) => core::str::from_utf8(&cut[..e.valid_up_to()]).unwrap_or(""),
++        }
++    }
++    let lower = |c: char| match c {
++        'А'..='Я' => char::from_u32(c as u32 + 0x20).unwrap_or(c),
++        'Ѐ'..='Џ' => char::from_u32(c as u32 + 0x50).unwrap_or(c),
++        c => c.to_ascii_lowercase(),
++    };
++    let has = |text: &str, needle: &str| {
++        text.char_indices().any(|(at, _)| {
++            let mut it = text[at..].chars().map(lower);
++            needle.chars().all(|w| it.next() == Some(w))
++        })
++    };
++    let (t, b) = (utf8(title), utf8(body));
++    let keywords = ["код", "code", "парол", "pin", "otp", "2fa", "підтверд", "вхід", "авториз", "verify", "login"];
++    let has_ctx = keywords.iter().any(|k| has(t, k) || has(b, k));
++    let units = ["грн", "uah", "usd", "eur", "₴", "$", "€", "£", "%", "км", "хв", "год", "кг", "м"];
++
++    let bytes = b.as_bytes();
++    let mut best: Option<([u8; 12], usize)> = None;
++    let mut non_code_words = 0usize;
++    let mut i = 0usize;
++    while i < bytes.len() {
++        let is_sep = |x: u8| matches!(x, b' ' | b'\t' | b'\n' | b'\r' | b',' | b';' | b'!' | b'?' | b'(' | b')' | b'[' | b']' | b'"' | b'\'');
++        while i < bytes.len() && is_sep(bytes[i]) {
++            i += 1;
++        }
++        let start = i;
++        while i < bytes.len() && !is_sep(bytes[i]) {
++            i += 1;
++        }
++        if start == i {
++            break;
++        }
++        let mut tok = &b[start..i];
++        tok = tok.trim_end_matches(|c| matches!(c, '.' | ':' | '»' | '”')).trim_start_matches(|c| matches!(c, '«' | '“'));
++        let candidate = if let Some(rest) = tok.strip_prefix("G-").or_else(|| tok.strip_prefix("g-")) {
++            rest
++        } else {
++            tok
++        };
++        let mut digits = [0u8; 12];
++        let mut dn = 0usize;
++        let mut dash = false;
++        let mut ok = !candidate.is_empty();
++        for (pos, ch) in candidate.bytes().enumerate() {
++            if ch.is_ascii_digit() {
++                if dn >= 9 {
++                    ok = false;
++                    break;
++                }
++                digits[dn] = ch;
++                dn += 1;
++            } else if ch == b'-' && !dash && pos >= 2 && pos + 2 < candidate.len() {
++                dash = true;
++            } else {
++                ok = false;
++                break;
++            }
++        }
++        let ok_len = (4..=8).contains(&dn) && ok && !tok.starts_with('+') && !tok.contains(':') && !tok.contains('.');
++        if !ok_len {
++            non_code_words += 1;
++            continue;
++        }
++        let after = b[i..].trim_start();
++        let unit_after = units.iter().any(|u| {
++            let mut it = after.chars().map(lower);
++            u.chars().all(|w| it.next() == Some(w))
++        });
++        if unit_after {
++            non_code_words += 1;
++            continue;
++        }
++        if best.is_none() {
++            let mut out = [0u8; 12];
++            out[..dn].copy_from_slice(&digits[..dn]);
++            best = Some((out, dn));
++        }
++    }
++    match best {
++        Some(res) if has_ctx || non_code_words == 0 => Some(res),
++        _ => None,
 +    }
 +}
 +
@@ -691,12 +856,29 @@ index 0000000..0f1c6de
 +        assert_eq!(kinds("\u{A0}\t \u{2009}\u{3000}\u{2800}"), [Kind::Space; 6]);
 +        assert_eq!(kinds("я1…♡🍞\n"), [Kind::Seen, Kind::Seen, Kind::Seen, Kind::Seen, Kind::Seen, Kind::Line]);
 +    }
++
++    #[test]
++    fn otp_codes() {
++        let get = |title: &str, body: &str| {
++            otp(title.as_bytes(), body.as_bytes()).map(|(b, n)| String::from_utf8(b[..n].to_vec()).unwrap())
++        };
++        assert_eq!(get("Google", "G-482910 — ваш код підтвердження"), Some("482910".into()));
++        assert_eq!(get("Bank", "Код входу: 123-456. Не повідомляйте нікому"), Some("123456".into()));
++        assert_eq!(get("Telegram", "Login code: 91827"), Some("91827".into()));
++        assert_eq!(get("SMS", "7432"), Some("7432".into()));
++        assert_eq!(get("Олена", "Зустрінемось о 19:10 біля дому"), None);
++        assert_eq!(get("Календар", "Дата події 30.12.2026"), None);
++        assert_eq!(get("Monobank", "Списання 1250 грн у Сільпо"), None);
++        assert_eq!(get("Банк", "Баланс 5000₴"), None);
++        assert_eq!(get("Контакт", "Мій номер +380501234567"), None);
++        assert_eq!(get("Олена", "Зайду в 2027 році"), None);
++    }
 +}
 diff --git a/fw/wp2-core/src/emoji.rs b/fw/wp2-core/src/emoji.rs
-index 187a609..1c773f2 100644
+index 187a609..1046cc0 100644
 --- a/fw/wp2-core/src/emoji.rs
 +++ b/fw/wp2-core/src/emoji.rs
-@@ -13,53 +13,93 @@ pub const ENTRY: u32 = 16;
+@@ -13,46 +13,90 @@ pub const ENTRY: u32 = 16;
  pub const SIDE: u16 = 30;
  pub const GLYPH: u32 = SIDE as u32 * SIDE as u32 * 3;
  
@@ -709,7 +891,7 @@ index 187a609..1c773f2 100644
  /// ```text
 -/// "WP2E", u32 size (the font as a file), u32 head (its header and index: 16 + count * 16), u32 rom (these bytes)
 +/// "WP2F", u32 size (the font as a file), u32 head (its header and index: 16 + count * 16), u32 rom (these bytes),
-+///         u32 low, u32 seqs, u32 data (bytes), u32 0
++///         u32 low, u32 seqs, u32 data (inline bytes), u32 ext (bytes at end stored in /NAND:C/emoji28.font)
  /// head    the font's header and index; glyph i's pixels at head + i * GLYPH
 -/// starts  (count + 1) x u32, each glyph's runs from the start of the runs
 -/// runs    {u8 n, 3-byte pixel}: n pixels alike
@@ -727,6 +909,7 @@ index 187a609..1c773f2 100644
 +    low: &'a [u8],
 +    seqs: &'a [u8],
 +    data: &'a [u8],
++    ext: usize,
  }
  
 -pub const ROM_MAGIC: [u8; 4] = *b"WP2E";
@@ -779,16 +962,10 @@ index 187a609..1c773f2 100644
          }
 -        let (size, head) = (word(4)?, word(8)? as usize);
 +        let part = |i: usize| word(rom, i).map(|v| v as usize);
-+        let (size, head, low, seqs, data) = (word(rom, 4)?, part(8)?, part(16)?, part(20)?, part(24)?);
++        let (size, head, low, seqs, data, ext) = (word(rom, 4)?, part(8)?, part(16)?, part(20)?, part(24)?, part(28)?);
          let count = head.checked_sub(HEAD as usize)? / ENTRY as usize;
 -        let head_end = ROM_HEAD.checked_add(head)?;
 -        let starts_end = head_end.checked_add((count + 1) * 4)?;
--        Some(Rom {
--            size,
--            head: rom.get(ROM_HEAD..head_end)?,
--            starts: rom.get(head_end..starts_end)?,
--            runs: rom.get(starts_end..)?,
--        })
 +        let mut at = ROM_HEAD;
 +        let mut take = |n: usize| {
 +            let part = rom.get(at..at.checked_add(n)?);
@@ -796,13 +973,28 @@ index 187a609..1c773f2 100644
 +            part
 +        };
 +        let (head, starts) = (take(head)?, take((count + 1) * 4)?);
-+        Some(Rom { size, head, starts, low: take(low.checked_mul(4)?)?, seqs: take(seqs.checked_mul(8)?)?, data: take(data)? })
+         Some(Rom {
+             size,
+-            head: rom.get(ROM_HEAD..head_end)?,
+-            starts: rom.get(head_end..starts_end)?,
+-            runs: rom.get(starts_end..)?,
++            head,
++            starts,
++            low: take(low.checked_mul(4)?)?,
++            seqs: take(seqs.checked_mul(8)?)?,
++            data: take(data)?,
++            ext,
+         })
      }
  
-     pub fn size(&self) -> u32 {
+@@ -60,8 +104,22 @@ impl<'a> Rom<'a> {
          self.size
      }
  
++    pub fn ext_len(&self) -> usize {
++        self.ext
++    }
++
 +    /// The font's index in flash, as the stock reader would have it in RAM.
 +    pub fn index(&self) -> &'a [u8] {
 +        &self.head[HEAD as usize..]
@@ -810,34 +1002,77 @@ index 187a609..1c773f2 100644
 +
      /// Reads the font file from `pos` into `out`, as a file read would; returns the bytes read (0 at the end).
      pub fn read(&self, pos: u32, out: &mut [u8]) -> usize {
++        self.read_with(pos, out, &mut |_, _| 0)
++    }
++
++    /// Same as [`read`](Self::read), loading any glyph bytes past `self.data.len()` from `fetch_ext(offset, buf)`.
++    pub fn read_with(&self, pos: u32, out: &mut [u8], fetch_ext: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> usize {
          let (mut pos, mut n) = (pos as usize, 0);
-@@ -78,117 +118,275 @@ impl<'a> Rom<'a> {
+         while n < out.len() && pos < self.size as usize {
+             let step = if pos < self.head.len() {
+@@ -70,7 +128,7 @@ impl<'a> Rom<'a> {
+                 k
+             } else {
+                 let rel = pos - self.head.len();
+-                self.glyph(rel / GLYPH as usize, rel % GLYPH as usize, &mut out[n..])
++                self.glyph(rel / GLYPH as usize, rel % GLYPH as usize, &mut out[n..], fetch_ext)
+             };
+             pos += step;
+             n += step;
+@@ -78,28 +136,146 @@ impl<'a> Rom<'a> {
          n
      }
  
 -    /// Glyph `g`'s pixels from byte `skip` on, into `out` up to the glyph's end; returns the bytes written. Runs
 -    /// that fall short of a glyph (a bad ROM) read as clear pixels.
+-    fn glyph(&self, g: usize, skip: usize, out: &mut [u8]) -> usize {
 +    /// Glyph `g`'s pixels from byte `skip` on, into `out` up to the glyph's end; returns the bytes written. A bad ROM
 +    /// reads as clear pixels.
-     fn glyph(&self, g: usize, skip: usize, out: &mut [u8]) -> usize {
-+        const SIDE: usize = self::SIDE as usize;
++    fn glyph(&self, g: usize, skip: usize, out: &mut [u8], fetch_ext: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> usize {
          let take = out.len().min(GLYPH as usize - skip);
 -        let start = |i: usize| self.starts.get(i * 4..i * 4 + 4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
 -        let runs = match (start(g), start(g + 1)) {
 -            (Some(a), Some(b)) => self.runs.get(a as usize..b as usize).unwrap_or(&[]),
-+        out[..take].fill(0);
-+        let code = match (word(self.starts, g * 4), word(self.starts, g * 4 + 4)) {
-+            (Some(a), Some(b)) => self.data.get(a as usize..b as usize).unwrap_or(&[]),
-             _ => &[],
-         };
--        out[..take].fill(0);
+-            _ => &[],
+-        };
+         out[..take].fill(0);
 -        let (mut at, end) = (0usize, skip + take);
 -        for run in runs.chunks_exact(4) {
 -            let len = run[0] as usize * 3;
 -            for i in at.max(skip)..(at + len).min(end) {
 -                out[i - skip] = run[1 + (i - at) % 3];
-+        let Some((&n, code)) = code.split_first() else { return take };
-+        let Some((palette, code)) = code.split_at_checked(n as usize * 3) else { return take };
++        let (Some(a), Some(b)) = (word(self.starts, g * 4), word(self.starts, g * 4 + 4)) else { return take };
++        let (a, b) = (a as usize, b as usize);
++        if b < a {
++            return take;
++        }
++        if let Some(code) = self.data.get(a..b) {
++            self.decode_glyph(code, skip, &mut out[..take]);
++            return take;
++        }
++        let total = b - a;
++        if self.ext == 0 || total > 1024 || b > self.data.len().saturating_add(self.ext) {
++            return take;
++        }
++        let mut buf = [0u8; 1024];
++        let in_len = self.data.len().saturating_sub(a).min(total);
++        if in_len > 0 {
++            buf[..in_len].copy_from_slice(&self.data[a..a + in_len]);
++        }
++        let ext_need = total - in_len;
++        let ext_off = a.saturating_sub(self.data.len());
++        if ext_need > 0 && fetch_ext(ext_off, &mut buf[in_len..total]) != ext_need {
++            return take;
++        }
++        self.decode_glyph(&buf[..total], skip, &mut out[..take]);
++        take
++    }
++
++    fn decode_glyph(&self, code: &[u8], skip: usize, out: &mut [u8]) {
++        const SIDE: usize = self::SIDE as usize;
++        let take = out.len();
++        let Some((&n, code)) = code.split_first() else { return };
++        let Some((palette, code)) = code.split_at_checked(n as usize * 3) else { return };
 +        // the colours of the last SIDE pixels
 +        let (mut row, mut last, mut i) = ([0u8; SIDE], 0u8, 0usize);
 +        for &t in code {
@@ -855,7 +1090,7 @@ index 187a609..1c773f2 100644
 +                (row[i % SIDE], last) = (c, c);
 +                let px = palette.get(c as usize * 3..c as usize * 3 + 3).unwrap_or(&[0; 3]);
 +                for (k, &b) in px.iter().enumerate() {
-+                    if let Some(o) = (i * 3 + k).checked_sub(skip).and_then(|at| out[..take].get_mut(at)) {
++                    if let Some(o) = (i * 3 + k).checked_sub(skip).and_then(|at| out.get_mut(at)) {
 +                        *o = b;
 +                    }
 +                }
@@ -867,8 +1102,8 @@ index 187a609..1c773f2 100644
                  break;
              }
          }
-         take
-     }
+-        take
++    }
 +
 +    /// `Some(true)`: a picture only when U+FE0F asks for it.
 +    fn low(&self, c: u32) -> Option<bool> {
@@ -944,10 +1179,10 @@ index 187a609..1c773f2 100644
 +                _ => (first, after),
 +            },
 +        }
-+    }
+     }
  }
  
- #[cfg(test)]
+@@ -107,88 +283,193 @@ impl<'a> Rom<'a> {
  mod tests {
      use super::*;
  
@@ -1141,6 +1376,47 @@ index 187a609..1c773f2 100644
 +    }
 +
 +    #[test]
++    fn split_rom_reads_before_straddling_and_after_boundary() {
++        let full = sample();
++        let full_r = Rom::parse(&full).unwrap();
++        let mut expected = vec![0u8; full_r.size() as usize];
++        assert_eq!(full_r.read(0, &mut expected), expected.len());
++
++        let data_len = word(&full, 24).unwrap() as usize;
++        for ext_len in [1, data_len - 4, data_len - 20, data_len] {
++            let mut inline = full[..full.len() - ext_len].to_vec();
++            let ext = full[full.len() - ext_len..].to_vec();
++            let new_rom_len = inline.len() as u32;
++            let new_data_len = (data_len - ext_len) as u32;
++            inline[12..16].copy_from_slice(&new_rom_len.to_le_bytes());
++            inline[24..28].copy_from_slice(&new_data_len.to_le_bytes());
++            inline[28..32].copy_from_slice(&(ext_len as u32).to_le_bytes());
++
++            let r = Rom::parse(&inline).unwrap();
++            assert_eq!(r.ext_len(), ext_len);
++            let mut fetch = |off: usize, buf: &mut [u8]| {
++                let slice = &ext[off..off + buf.len()];
++                buf.copy_from_slice(slice);
++                slice.len()
++            };
++            let mut got = vec![0xEE; r.size() as usize];
++            assert_eq!(r.read_with(0, &mut got, &mut fetch), expected.len());
++            assert_eq!(got, expected, "ext_len={ext_len}");
++            for step in [1, 17, 1300, 4096] {
++                let mut chunked = vec![0u8; r.size() as usize];
++                let mut pos = 0;
++                while pos < chunked.len() {
++                    let end = (pos + step).min(chunked.len());
++                    let n = r.read_with(pos as u32, &mut chunked[pos..end], &mut fetch);
++                    assert_eq!(n, end - pos);
++                    pos = end;
++                }
++                assert_eq!(chunked, expected, "ext_len={ext_len} step={step}");
++            }
++        }
++    }
++
++    #[test]
 +    fn the_real_rom() {
 +        let Ok(path) = std::env::var("WP2_EMOJI_ROM") else { return };
 +        let data = std::fs::read(path).unwrap();
@@ -1215,15 +1491,23 @@ index f55e1b6..ce1cd11 100644
      }
  }
 diff --git a/fw/wp2-core/src/layout.rs b/fw/wp2-core/src/layout.rs
-index d963ea9..a2f784a 100644
+index d963ea9..85f7444 100644
 --- a/fw/wp2-core/src/layout.rs
 +++ b/fw/wp2-core/src/layout.rs
-@@ -218,7 +218,7 @@ pub const WIDGET_TITLE: usize = 24;
+@@ -218,7 +218,15 @@ pub const WIDGET_TITLE: usize = 24;
  pub const DOUBLE_PATH: &[u8] = b"/NAND:/wp2apps/dbl.cfg\0";
  // stub 36: DOUBLE_ACTION + i in place of the slot: what the double press does itself (key.rs), by its shown name
  pub const DOUBLE_ACTION: u8 = 0x80;
 -pub const DOUBLE_ACTIONS: [&[u8]; 4] = [b"Flashlight", b"Play / Pause", b"Do not disturb", b"Find my phone"];
-+pub const DOUBLE_ACTIONS: [&[u8]; 4] = ["Ліхтарик".as_bytes(), "Пуск / пауза".as_bytes(), "Не турбувати".as_bytes(), "Де телефон?".as_bytes()];
++pub const DOUBLE_ACTIONS: [&[u8]; 7] = [
++    "Ліхтарик".as_bytes(),
++    "Пуск / пауза".as_bytes(),
++    "Не турбувати".as_bytes(),
++    "Де телефон?".as_bytes(),
++    "Блокування".as_bytes(),
++    "Сповіщення".as_bytes(),
++    "Таймер".as_bytes(),
++];
  
  // stub 50: the settings of Ember's Activity, one byte of the bits below, no file = 0: the rings in the Apple Watch's
  // colors. Written by their screen (fw/wp2-stub/src/activity_menu.rs), read with the accent (accent.rs `load`)
@@ -1300,7 +1584,7 @@ index 716d45b..d58f720 100644
      }
  
 diff --git a/fw/wp2-loader/src/menu.rs b/fw/wp2-loader/src/menu.rs
-index 24148cc..4c315f8 100644
+index 24148cc..e110589 100644
 --- a/fw/wp2-loader/src/menu.rs
 +++ b/fw/wp2-loader/src/menu.rs
 @@ -190,10 +190,11 @@ pub fn initial(e: &Entry) -> Text {
@@ -1366,6 +1650,39 @@ index 24148cc..4c315f8 100644
          style(t, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
          style(t, LV_STYLE_TEXT_FONT, small, 0);
          style(t, LV_STYLE_TEXT_COLOR, GREY, 0);
+@@ -789,11 +790,31 @@ pub mod lv {
+                 disc(c, 40, 19, 38, LETTER_BG);
+             }
+             // a phone
+-            _ => {
++            3 => {
+                 bar(c, 32, 20, 32, 56, WHITE, 7);
+                 bar(c, 36, 28, 24, 36, LETTER_BG, 2);
+                 bar(c, 44, 68, 8, 4, LETTER_BG, 2);
+             }
++            // a padlock (touch lock)
++            4 => {
++                bar(c, 34, 24, 28, 26, WHITE, 12);
++                bar(c, 40, 30, 16, 18, LETTER_BG, 8);
++                bar(c, 28, 42, 40, 30, WHITE, 6);
++                disc(c, 44, 52, 8, LETTER_BG);
++            }
++            // a message bubble (notifications)
++            5 => {
++                bar(c, 22, 26, 52, 34, WHITE, 10);
++                bar(c, 30, 56, 10, 12, WHITE, 2);
++            }
++            // a clock / timer
++            _ => {
++                bar(c, 40, 18, 16, 6, WHITE, 2);
++                disc(c, 24, 26, 48, WHITE);
++                disc(c, 30, 32, 36, LETTER_BG);
++                bar(c, 46, 38, 4, 14, WHITE, 2);
++                bar(c, 46, 48, 12, 4, WHITE, 2);
++            }
+         }
+     }
+ 
 diff --git a/fw/wp2-loader/src/vibration.rs b/fw/wp2-loader/src/vibration.rs
 index 2d8333b..fe267eb 100644
 --- a/fw/wp2-loader/src/vibration.rs
@@ -1458,6 +1775,50 @@ index f546e80..4284ce6 100644
  
  macro_rules! stock {
      ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
+diff --git a/fw/wp2-stub/src/ble.rs b/fw/wp2-stub/src/ble.rs
+index d04cadf..e8276fa 100644
+--- a/fw/wp2-stub/src/ble.rs
++++ b/fw/wp2-stub/src/ble.rs
+@@ -115,16 +115,17 @@ extern "C" fn wp2_ble_disconnect_c() {
+         return;
+     }
+ 
+-    // 2. Off unless an app turned it on (disconn-alert): its file `<slot>_d_on`
+-    let on = (0..crate::SLOTS).any(|slot| {
+-        let path = wp2_core::layout::named_path(slot, b"d_on");
+-        let mut f: File = [0; 0x2C];
+-        let there = fs::open(&mut f, &path, fs::READ) == 0;
+-        if there {
+-            fs::close(&mut f);
+-        }
+-        there
+-    });
++    // 2. Built-in disconnect part, or an app turned it on (`<slot>_d_on`)
++    let on = crate::uk::part_on(crate::uk::PART_DISCONNECT)
++        || (0..crate::SLOTS).any(|slot| {
++            let path = wp2_core::layout::named_path(slot, b"d_on");
++            let mut f: File = [0; 0x2C];
++            let there = fs::open(&mut f, &path, fs::READ) == 0;
++            if there {
++                fs::close(&mut f);
++            }
++            there
++        });
+     if !on {
+         return;
+     }
+@@ -132,9 +133,9 @@ extern "C" fn wp2_ble_disconnect_c() {
+     // Mark timestamp before alerting so concurrent hooks skip immediately
+     unsafe { core::ptr::write_volatile(last_ptr, now) };
+ 
+-    // 3. Push a standard notification ("Bluetooth" / "Phone disconnected") + popup (0x105)
++    // 3. Push a standard notification ("Bluetooth" / "Телефон відʼєднано") + popup (0x105)
+     let title = b"Bluetooth";
+-    let body = b"Phone disconnected";
++    let body = "Телефон відʼєднано".as_bytes();
+     let mut msg = [0u8; 64];
+     msg[0] = 0; // generic notification icon
+     msg[1] = 0;
 diff --git a/fw/wp2-stub/src/card.rs b/fw/wp2-stub/src/card.rs
 index bf8ac68..71a8e23 100644
 --- a/fw/wp2-stub/src/card.rs
@@ -1496,7 +1857,7 @@ index 54f853c..4681373 100644
 +    "січ\0", "лют\0", "бер\0", "кві\0", "тра\0", "чер\0", "лип\0", "сер\0", "вер\0", "жов\0", "лис\0", "гру\0",
  ];
 diff --git a/fw/wp2-stub/src/emoji.rs b/fw/wp2-stub/src/emoji.rs
-index d69ee40..6791213 100644
+index d69ee40..beaa6a3 100644
 --- a/fw/wp2-stub/src/emoji.rs
 +++ b/fw/wp2-stub/src/emoji.rs
 @@ -4,6 +4,11 @@
@@ -1511,19 +1872,43 @@ index d69ee40..6791213 100644
  use core::mem::transmute;
  use wp2_core::emoji::{Rom, ROM_HEAD};
  use wp2_core::fs;
-@@ -67,6 +72,11 @@ const EINVAL: i32 = -22;
+@@ -64,10 +69,34 @@ static MOUNT: Mount = Mount { _before: [0; 7], fs: &OPS };
+ 
+ const EINVAL: i32 = -22;
+ 
++const EXT_PATH: &[u8] = b"/NAND:C/emoji28.font\0";
++
  extern "C" fn rom_read(file: *mut u32, out: *mut u8, len: usize) -> isize {
      let Some(rom) = rom() else { return EINVAL as isize };
      let pos = unsafe { file.read() };
+-    let n = rom.read(pos, unsafe { core::slice::from_raw_parts_mut(out, len) });
 +    // the index is asked for into itself: it is there
 +    if out as *const u8 == rom.index().as_ptr() {
 +        unsafe { file.write(pos + len as u32) };
 +        return len as isize;
 +    }
-     let n = rom.read(pos, unsafe { core::slice::from_raw_parts_mut(out, len) });
++    let mut ext_file: fs::File = [0; 0x2C];
++    let mut opened = false;
++    let mut fetch_ext = |off: usize, buf: &mut [u8]| -> usize {
++        if !opened {
++            if fs::open(&mut ext_file, EXT_PATH, fs::READ) < 0 {
++                return 0;
++            }
++            opened = true;
++        }
++        if fs::seek(&mut ext_file, off as u32) < 0 || !fs::read_exact(&mut ext_file, buf) {
++            return 0;
++        }
++        buf.len()
++    };
++    let n = rom.read_with(pos, unsafe { core::slice::from_raw_parts_mut(out, len) }, &mut fetch_ext);
++    if opened {
++        fs::close(&mut ext_file);
++    }
      unsafe { file.write(pos + n as u32) };
      n as isize
-@@ -96,3 +106,55 @@ extern "C" fn rom_tell(file: *mut u32) -> i32 {
+ }
+@@ -96,3 +125,55 @@ extern "C" fn rom_tell(file: *mut u32) -> i32 {
  extern "C" fn rom_close(_: *mut u32) -> i32 {
      0
  }
@@ -1617,11 +2002,76 @@ index 6b4ae77..e77fb1c 100644
  static ICON_MAPS: [Map; 1] = [map(0xE000, 8, 1)];
  static SMALL_MAPS: [Map; 1] = [map(0xE100, 11, 1)];
  static BIG_MAPS: [Map; 1] = [map(0xE200, 4, 1)];
+diff --git a/fw/wp2-stub/src/key.rs b/fw/wp2-stub/src/key.rs
+index 575b2dd..30a6fdf 100644
+--- a/fw/wp2-stub/src/key.rs
++++ b/fw/wp2-stub/src/key.rs
+@@ -21,6 +21,10 @@ const LOADER_VIEW: u32 = 0xF0;
+ const FACE_VIEW: u32 = 16;
+ const FLASHLIGHT_VIEW: u32 = 0x86;
+ const FIND_PHONE_VIEW: u32 = 0x43;
++const MESSAGES_VIEW: u32 = 22;
++const TIMER_VIEW: u32 = 0x61;
++const VIEW_CREATE: usize = 0x101D_72F5;
++const SHOWN: u32 = 2;
+ const PROP_DND: u32 = 0x1C;
+ const DND_ALL_DAY: usize = 0x3800_77F8 + 0xEC;
+ // on, off, count, gap, total ms (notes.rs play)
+@@ -46,18 +50,39 @@ pub extern "C" fn wp2_key(view: u32, key: u32) -> u32 {
+                 Some(0) => _ = open(FLASHLIGHT_VIEW, 0),
+                 Some(1) => play_pause(),
+                 Some(2) => do_not_disturb(),
+-                Some(_) => _ = open(FIND_PHONE_VIEW, 0),
++                Some(3) => _ = open(FIND_PHONE_VIEW, 0),
++                Some(4) if crate::uk::part_on(crate::uk::PART_LOCK) => toggle_lock(),
++                Some(5) if crate::uk::part_on(crate::uk::PART_LOCK) => {
++                    if crate::uk::over_pinned() {
++                        let create: extern "C" fn(u32, *const u8, u32) -> i32 = unsafe { transmute(VIEW_CREATE) };
++                        create(MESSAGES_VIEW, core::ptr::null(), SHOWN);
++                    } else {
++                        _ = open(MESSAGES_VIEW, 0);
++                    }
++                }
++                Some(6) if crate::uk::part_on(crate::uk::PART_LOCK) => _ = open(TIMER_VIEW, 0),
++                Some(_) => return 0,
+             }
+             // an action without a screen: the app list the first press opened gives way to the face again
+-            if !matches!(pick.checked_sub(DOUBLE_ACTION), Some(1 | 2)) || view == FACE_VIEW {
++            if !matches!(pick.checked_sub(DOUBLE_ACTION), Some(1 | 2 | 4)) || view == FACE_VIEW {
+                 return 0;
+             }
+         }
+     }
++    // while touch is locked, swallow a single crown press so accidental sleeve hits do not exit
++    if key == KEY_CROWN_PRESS && crate::uk::part_on(crate::uk::PART_LOCK) && crate::uk::ram().touch_locked != 0 {
++        return 0;
++    }
+     let stock: extern "C" fn(u32, u32) -> u32 = unsafe { transmute(STOCK_KEY) };
+     stock(view, key)
+ }
+ 
++fn toggle_lock() {
++    let r = crate::uk::ram();
++    r.touch_locked ^= 1;
++    notes::play(if r.touch_locked != 0 { ONE } else { TWO });
++}
++
+ fn picked() -> Option<u8> {
+     let mut f: fs::File = [0; 0x2C];
+     if fs::open(&mut f, DOUBLE_PATH, fs::READ) < 0 {
 diff --git a/fw/wp2-stub/src/lib.rs b/fw/wp2-stub/src/lib.rs
-index 5924647..e724171 100644
+index 5924647..2f81a55 100644
 --- a/fw/wp2-stub/src/lib.rs
 +++ b/fw/wp2-stub/src/lib.rs
-@@ -155,7 +155,7 @@ pub struct StubHeader {
+@@ -28,6 +28,7 @@ pub mod settings;
+ pub mod shade;
+ pub mod stock;
+ pub mod swipe;
++pub mod uk;
+ pub mod update;
+ pub mod vibration;
+ pub mod view;
+@@ -155,7 +156,7 @@ pub struct StubHeader {
      pub motor: Option<extern "C" fn(u32, u32, u32, u32, u32) -> i32>,
      /// ... and "Custom" in the stock's Haptic, where the firmware has "Weak": the roller's rows, its row at the start, a
      /// turn, the check button
@@ -1841,10 +2291,20 @@ index 1711fa6..87e6d82 100644
  }
  
 diff --git a/fw/wp2-stub/src/shade.rs b/fw/wp2-stub/src/shade.rs
-index e3fca5c..2b9594b 100644
+index e3fca5c..5c5cba3 100644
 --- a/fw/wp2-stub/src/shade.rs
 +++ b/fw/wp2-stub/src/shade.rs
-@@ -79,6 +79,9 @@ macro_rules! stock {
+@@ -30,6 +30,9 @@ const PROP_BRIGHTNESS: u32 = 0x1A; // 0..=4, bit 8 = automatic
+ const PROP_DND_NOW: u32 = 0x09;
+ const AUTO: u32 = 0x100;
+ const LEVELS: u32 = 5;
++const CAFFEINE_LOCK: u32 = 0x146; // вільний id у sys_wake_lock
++const LONG_PRESSED: u32 = 5;
++const TIMER_USER_DATA: usize = 12;
+ 
+ pub const CHECKED: u32 = 1;
+ pub const PRESSED: u32 = 0x20;
+@@ -79,6 +82,9 @@ macro_rules! stock {
  }
  pub(crate) use stock;
  
@@ -1854,7 +2314,7 @@ index e3fca5c..2b9594b 100644
  pub fn style(o: Obj, prop: u32, value: u32, state: u32) {
      stock!(LV_OBJ_SET_LOCAL_STYLE_PROP, fn(Obj, u32, u32, u32))(o, prop, value, state)
  }
-@@ -87,6 +90,7 @@ pub fn child(o: Obj, i: i32) -> Obj {
+@@ -87,6 +93,7 @@ pub fn child(o: Obj, i: i32) -> Obj {
      stock!(LV_OBJ_GET_CHILD, fn(Obj, i32) -> Obj)(o, i)
  }
  
@@ -1862,7 +2322,7 @@ index e3fca5c..2b9594b 100644
  pub fn align(o: Obj, to: u32, x: i32, y: i32) {
      stock!(LV_OBJ_ALIGN, fn(Obj, u32, i32, i32))(o, to, x, y)
  }
-@@ -160,6 +164,7 @@ pub extern "C" fn set_text_opa(o: Obj, v: i32) {
+@@ -160,6 +167,7 @@ pub extern "C" fn set_text_opa(o: Obj, v: i32) {
  }
  
  /// A filled box that takes no touch.
@@ -1870,7 +2330,7 @@ index e3fca5c..2b9594b 100644
  pub fn boxed(parent: Obj, w: i32, h: i32, radius: u32, color: u32) -> Obj {
      let o = stock!(LV_OBJ_CREATE, fn(Obj) -> Obj)(parent);
      stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(o, SCROLLABLE | CLICKABLE);
-@@ -170,6 +175,7 @@ pub fn boxed(parent: Obj, w: i32, h: i32, radius: u32, color: u32) -> Obj {
+@@ -170,6 +178,7 @@ pub fn boxed(parent: Obj, w: i32, h: i32, radius: u32, color: u32) -> Obj {
      o
  }
  
@@ -1878,7 +2338,7 @@ index e3fca5c..2b9594b 100644
  pub fn label(parent: Obj, font: &'static Font, text: &[u8]) -> Obj {
      let o = stock!(LV_LABEL_CREATE, fn(Obj) -> Obj)(parent);
      style(o, LV_STYLE_TEXT_FONT, font as *const Font as u32, 0);
-@@ -178,6 +184,7 @@ pub fn label(parent: Obj, font: &'static Font, text: &[u8]) -> Obj {
+@@ -178,6 +187,7 @@ pub fn label(parent: Obj, font: &'static Font, text: &[u8]) -> Obj {
  }
  
  /// `clicked` gets a tap on `o`, with `user_data`.
@@ -1886,7 +2346,19 @@ index e3fca5c..2b9594b 100644
  pub fn on_click(o: Obj, clicked: extern "C" fn(*mut u8), user_data: usize) {
      stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(o, CLICKABLE);
      stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, usize) -> *mut u8)(o, clicked, CLICKED, user_data);
-@@ -269,7 +276,7 @@ fn layout(scr: Obj) -> Obj {
+@@ -255,6 +265,11 @@ fn layout(scr: Obj) -> Obj {
+         // U+E000 + i in UTF-8
+         align(label(tile, &ICONS44, &[0xEE, 0x80, 0x80 + i as u8, 0]), CENTER, 0, 0);
+         on_click(tile, tapped, i as usize);
++        if i as usize == AOD {
++            stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, usize) -> *mut u8)(
++                tile, aod_long_pressed, LONG_PRESSED, 0,
++            );
++        }
+     }
+     for i in BATTERY..LINE {
+         let o = child(root, i);
+@@ -269,7 +284,7 @@ fn layout(scr: Obj) -> Obj {
  
      let line = label(root, &TEXT24, b"\0");
      stock!(LV_LABEL_SET_LONG_MODE, fn(Obj, u32))(line, LABEL_DOT);
@@ -1895,16 +2367,126 @@ index e3fca5c..2b9594b 100644
      style(line, LV_STYLE_TEXT_ALIGN, 2, 0);
      style(line, LV_STYLE_TEXT_COLOR, ON_SURFACE_VARIANT, 0);
      align(line, TOP_MID, 0, 344);
-@@ -291,7 +298,7 @@ fn refresh(root: Obj) {
+@@ -291,7 +306,30 @@ fn refresh(root: Obj) {
      let hour = if twelve { (t[2] + 11) % 12 + 1 } else { t[2] };
      let (h, m) = (digits(hour), digits(t[1]));
      set_text(child(root, TIME), &[h[0], h[1], b':', m[0], m[1], 0][(twelve && hour < 10) as usize..]);
 -    set_text(child(root, LINE), if prop(PROP_CONNECTED) & 0xFF != 0 { b"Phone connected\0" } else { b"Phone not connected\0" });
-+    set_text(child(root, LINE), if prop(PROP_CONNECTED) & 0xFF != 0 { b"\0" } else { "Телефон не підключено\0".as_bytes() });
++    let mut status = if prop(PROP_CONNECTED) & 0xFF != 0 { b"\0".as_slice() } else { "Телефон не підключено\0".as_bytes() };
++    let r = crate::uk::ram();
++    let mut caf_buf = [0u8; 40];
++    if r.caffeine_mins != 0 {
++        let now = stock!(SYS_CLOCK_TICK_GET, fn() -> u64)();
++        if now >= r.caffeine_end {
++            stop_caffeine();
++        } else {
++            let left_min = ((r.caffeine_end - now + 59_999) / 60_000) as u8;
++            let prefix = "Не гасити: ще ".as_bytes();
++            let suffix = " хв\0".as_bytes();
++            caf_buf[..prefix.len()].copy_from_slice(prefix);
++            let mut at = prefix.len();
++            if left_min >= 10 {
++                caf_buf[at] = b'0' + left_min / 10;
++                at += 1;
++            }
++            caf_buf[at] = b'0' + left_min % 10;
++            at += 1;
++            caf_buf[at..at + suffix.len()].copy_from_slice(suffix);
++            status = &caf_buf[..at + suffix.len()];
++        }
++    }
++    set_text(child(root, LINE), status);
  }
  
  /// The tiles and the battery.
-@@ -339,22 +346,22 @@ extern "C" fn tapped(e: *mut u8) {
+@@ -304,7 +342,7 @@ fn states(root: Obj) {
+     }
+     let tile = |i: usize| child(root, TILES + i as i32);
+     set_state(tile(DND), CHECKED, prop(PROP_DND_NOW) != 0);
+-    set_state(tile(AOD), CHECKED, prop(PROP_AOD) != 0);
++    set_state(tile(AOD), CHECKED, prop(PROP_AOD) != 0 || crate::uk::ram().caffeine_mins != 0);
+     let connected = prop(PROP_CONNECTED) & 0xFF != 0;
+     style(tile(FIND), LV_STYLE_TEXT_COLOR, if connected { ON_SURFACE } else { DISABLED }, 0);
+     // automatic: no level, the whole tile in the accent
+@@ -328,37 +366,114 @@ fn states(root: Obj) {
+     set_text(child(pill, 1), &text[if percent == 100 { 0 } else if percent > 9 { 1 } else { 2 }..]);
+ }
+ 
++fn stop_caffeine() {
++    let r = crate::uk::ram();
++    let t = core::mem::replace(&mut r.caffeine_timer, 0) as *mut u8;
++    if !t.is_null() {
++        stock!(LV_TIMER_DEL, fn(*mut u8))(t);
++    }
++    if r.caffeine_mins != 0 {
++        r.caffeine_mins = 0;
++        r.caffeine_end = 0;
++        stock!(WAKE_UNLOCK, fn(u32))(CAFFEINE_LOCK);
++    }
++}
++
++extern "C" fn caffeine_done(timer: *mut u8) {
++    let _ = unsafe { *(timer.add(TIMER_USER_DATA) as *const usize) };
++    stock!(LV_TIMER_DEL, fn(*mut u8))(timer);
++    let r = crate::uk::ram();
++    r.caffeine_timer = 0;
++    if r.caffeine_mins != 0 {
++        r.caffeine_mins = 0;
++        r.caffeine_end = 0;
++        stock!(WAKE_UNLOCK, fn(u32))(CAFFEINE_LOCK);
++    }
++    let root = stub_ram().shade as Obj;
++    if !root.is_null() {
++        refresh(root);
++    }
++}
++
++extern "C" fn aod_long_pressed(_e: *mut u8) {
++    let root = stub_ram().shade as Obj;
++    if root.is_null() {
++        return;
++    }
++    let r = crate::uk::ram();
++    r.long_handled = 1;
++    let next = match r.caffeine_mins {
++        0 => 5,
++        5 => 15,
++        _ => 0,
++    };
++    stop_caffeine();
++    let said: &[u8] = if next == 0 {
++        "Звичайне згасання\0".as_bytes()
++    } else {
++        let now = stock!(SYS_CLOCK_TICK_GET, fn() -> u64)();
++        let ms = u32::from(next) * 60_000;
++        r.caffeine_mins = next;
++        r.caffeine_end = now + u64::from(ms);
++        stock!(WAKE_LOCK, fn(u32))(CAFFEINE_LOCK);
++        r.caffeine_timer = stock!(LV_TIMER_CREATE, fn(extern "C" fn(*mut u8), u32, usize) -> *mut u8)(
++            caffeine_done, ms, 0,
++        ) as u32;
++        if next == 5 { "Не гасити: 5 хв\0".as_bytes() } else { "Не гасити: 15 хв\0".as_bytes() }
++    };
++    states(root);
++    let line = child(root, LINE);
++    set_text(line, said);
++    animate(line, set_text_opa, 0, 255);
++}
++
+ extern "C" fn tapped(e: *mut u8) {
+     let root = stub_ram().shade as Obj;
+     if root.is_null() {
+         return;
+     }
+-    let said: &[u8] = match stock!(LV_EVENT_GET_USER_DATA, fn(*mut u8) -> usize)(e) {
++    let id = stock!(LV_EVENT_GET_USER_DATA, fn(*mut u8) -> usize)(e);
++    if id == AOD && core::mem::replace(&mut crate::uk::ram().long_handled, 0) != 0 {
++        return;
++    }
++    let over = crate::uk::over_pinned();
++    let said: &[u8] = match id {
+         BRIGHTNESS => {
+             // as the stock's tile: up a level, then automatic, then the lowest
              let level = prop(PROP_BRIGHTNESS);
              let next = if level & AUTO != 0 { 0 } else if level & 0xFF >= LEVELS - 1 { level & 0xFF | AUTO } else { (level & 0xFF) + 1 };
              set(PROP_BRIGHTNESS, next);
@@ -1918,19 +2500,146 @@ index e3fca5c..2b9594b 100644
 +            if on { "Не турбувати: увімк.\0".as_bytes() } else { "Не турбувати: вимк.\0".as_bytes() }
          }
          AOD => {
-             // ponytail: on is "while worn"; hours set in the stock settings are not remembered over off and on
-             let on = prop(PROP_AOD) == 0;
-             set(PROP_AOD, if on { 2 } else { 0 });
+-            // ponytail: on is "while worn"; hours set in the stock settings are not remembered over off and on
+-            let on = prop(PROP_AOD) == 0;
+-            set(PROP_AOD, if on { 2 } else { 0 });
 -            if on { b"Always-on is on\0" } else { b"Always-on is off\0" }
-+            if on { "Екран не гасне\0".as_bytes() } else { "Екран гасне\0".as_bytes() }
++            let cur = prop(PROP_AOD);
++            let r = crate::uk::ram();
++            if cur != 0 {
++                r.saved_aod = cur as u8;
++                set(PROP_AOD, 0);
++                "Екран гасне\0".as_bytes()
++            } else {
++                let restore = if r.saved_aod != 0 { u32::from(r.saved_aod) } else { 2 };
++                set(PROP_AOD, restore);
++                "Екран не гасне\0".as_bytes()
++            }
          }
          BATTERY_TAP if prop(PROP_ECO) != 0 => {
              set(PROP_ECO, 0);
 -            b"Power saving is off\0"
 +            "Економію енергії вимкнено\0".as_bytes()
          }
++        BATTERY_TAP if over => "Завершіть тренування\0".as_bytes(),
          BATTERY_TAP => return open(ASK_VIEW, ASK_ECO),
++        FLASHLIGHT if over => "Завершіть тренування\0".as_bytes(),
          FLASHLIGHT => return open(FLASHLIGHT_VIEW, 0),
++        FIND if over => "Завершіть тренування\0".as_bytes(),
+         FIND => return open(FIND_PHONE_VIEW, 0),
++        SETTINGS if over => "Завершіть тренування\0".as_bytes(),
+         SETTINGS => return open(SETTINGS_VIEW, 0),
+         _ => return,
+     };
+diff --git a/fw/wp2-stub/src/uk.rs b/fw/wp2-stub/src/uk.rs
+new file mode 100644
+index 0000000..eec4a2d
+--- /dev/null
++++ b/fw/wp2-stub/src/uk.rs
+@@ -0,0 +1,103 @@
++//! Спільний стан і бітова маска вибраних частин прошивки `fmcuk`.
++//!
++//! `fmcuk-wp2-stub` виконується з флешу (XIP) без `.data`/`.bss`, тому змінний стан лежить
++//! у вільному хвості `STUB_RAM` (`0xE80..0x1000`), не чіпаючи полів `StubRam`.
++
++use core::ptr::{read_volatile, write_bytes};
++use wp2_core::layout::STUB_RAM;
++
++pub const PART_MESSAGES: u32 = 1 << 0;
++pub const PART_ALERT: u32 = 1 << 1;
++pub const PART_OTP: u32 = 1 << 2;
++pub const PART_HISTORY: u32 = 1 << 3;
++pub const PART_WORKOUT: u32 = 1 << 4;
++pub const PART_DISCONNECT: u32 = 1 << 5;
++pub const PART_SHADE: u32 = 1 << 6;
++pub const PART_FLASHLIGHT: u32 = 1 << 7;
++pub const PART_PLAYER: u32 = 1 << 8;
++pub const PART_CHARGE: u32 = 1 << 9;
++pub const PART_APPS: u32 = 1 << 10;
++pub const PART_COLOR: u32 = 1 << 11;
++pub const PART_LOCK: u32 = 1 << 12;
++pub const PART_UKRAINIAN: u32 = 1 << 13;
++pub const PART_DATES: u32 = 1 << 14;
++pub const PART_MONDAY: u32 = 1 << 15;
++pub const PART_EMOJI: u32 = 1 << 16;
++pub const PART_LOADER: u32 = 1 << 17;
++
++/// Маску перезаписує `src/program.py` (`Stub.without`) без перекомпіляції Rust.
++#[unsafe(no_mangle)]
++#[used]
++pub static uk_chosen: u32 = 0xFFFF_FFFF;
++
++#[inline(never)]
++pub fn part_on(bit: u32) -> bool {
++    unsafe { read_volatile(&raw const uk_chosen) & bit != 0 }
++}
++
++const UK_RAM_MAGIC: u32 = 0x554B_5231; // "UKR1"
++const UK_RAM_AT: usize = STUB_RAM as usize + 0xE80;
++
++#[repr(C)]
++pub struct UkRam {
++    pub magic: u32,
++    pub caffeine_end: u64,
++    pub caffeine_timer: u32,
++    pub flash_timer: u32,
++    pub flash_root: u32,
++    pub flash_hint: u32,
++    pub history: u32,
++    pub flash_prev: u16,
++    pub hue: u16,
++    pub saved_aod: u8,
++    pub caffeine_mins: u8,
++    pub long_handled: u8,
++    pub touch_locked: u8,
++    pub flash_color: u8,
++    pub flash_level: u8,
++    pub flash_prev_saved: u8,
++    pub suppress_buzz: u8,
++    pub overlay: u8,
++    pub hue_mode: u8,
++}
++
++const _: () = assert!(core::mem::size_of::<UkRam>() <= 0x180);
++
++pub fn ram() -> &'static mut UkRam {
++    let p = UK_RAM_AT as *mut UkRam;
++    unsafe {
++        if read_volatile(&raw const (*p).magic) != UK_RAM_MAGIC {
++            write_bytes(p as *mut u8, 0, core::mem::size_of::<UkRam>());
++            (*p).magic = UK_RAM_MAGIC;
++            (*p).flash_level = 4; // максимум за замовчуванням для ліхтарика
++            (*p).hue = 18; // відтінок, близький до помаранчевого
++        }
++        &mut *p
++    }
++}
++
++/// Поточний верхній екран закріпленого типу (тренування 100..=105 або запущений таймер 0x63).
++pub fn is_pinned(screen: u16) -> bool {
++    (100..=105).contains(&screen) || screen == 0x63
++}
++
++/// Стан екрана тренування/таймера у стосі (`0x380438E4`).
++#[repr(C)]
++struct StackEntry {
++    group: u32,
++    _unused: [u32; 2],
++    id: u16,
++}
++
++const STACK: *const StackEntry = 0x3804_38E4 as *const _;
++const DEPTH: *const u8 = (0x3804_38E4 + 0xA0) as *const _;
++
++pub fn stack_top() -> Option<u16> {
++    let top = usize::from(unsafe { read_volatile(DEPTH) }).checked_sub(1)?;
++    let entry = unsafe { &*STACK.add(top) };
++    (entry.group == 0).then_some(entry.id)
++}
++
++pub fn over_pinned() -> bool {
++    stack_top().is_some_and(is_pinned)
++}
 diff --git a/fw/wp2-stub/src/update.rs b/fw/wp2-stub/src/update.rs
 index a9c30e6..d1ae89d 100644
 --- a/fw/wp2-stub/src/update.rs

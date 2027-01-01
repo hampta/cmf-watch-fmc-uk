@@ -71,8 +71,9 @@ onmessage = async ({ data }) => {
       return files || null;
     };
     const build = python.pyimport("web").build;
+    const replies = data.replies ? JSON.stringify(data.replies) : "";
     const result = build(JSON.stringify(data.parts), python.toPy(await fonts(data.text)),
-      python.toPy(await fonts(data.figures)), say);
+      python.toPy(await fonts(data.figures)), replies, say);
     const image = result.toJs();
     result.destroy();
     postMessage({ image: image.buffer }, [image.buffer]);

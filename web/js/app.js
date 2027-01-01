@@ -1,5 +1,5 @@
 import { build, run, save } from "./builder.js";
-import { change, config, onChange, parts } from "./config.js";
+import { change, config, defaultReplies, onChange, parts } from "./config.js";
 import { $, make } from "./dom.js";
 import { recall, stock, take } from "./stock.js";
 import { firstScene, takeFont, TITLES, VIEWS } from "./views.js";
@@ -21,8 +21,14 @@ function render() {
   }
   $("title").textContent = TITLES[config.view];
   $("back").hidden = !config.view;
-  $("tools").replaceChildren(...(config.view === "parts" ? [["Усі", parts.map((part) => part.name)], ["Жодної", []]].map(([title, on]) =>
-    make("button", { type: "button", onclick: () => change({ on: new Set(on) }) }, title)) : []));
+  $("tools").replaceChildren(...(
+    config.view === "parts"
+      ? [["Усі", parts.map((part) => part.name)], ["Жодної", []]].map(([title, on]) =>
+          make("button", { type: "button", onclick: () => change({ on: new Set(on) }) }, title))
+      : config.view === "replies"
+        ? [make("button", { type: "button", onclick: () => change({ replies: [...defaultReplies] }) }, "Скинути")]
+        : []
+  ));
   bar();
 }
 
