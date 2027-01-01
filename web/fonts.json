@@ -1,0 +1,34 @@
+[
+  {"id": "iosevka", "name": "Iosevka", "about": "моноширинний, вузький", "files": {
+    "300": ["iosevkacharonmono/IosevkaCharonMono-Light.ttf", "f9cc555e90c24e971b0d2e21847c676dabe674caedff3b49d30551a8345867ba"],
+    "400": ["iosevkacharonmono/IosevkaCharonMono-Regular.ttf", "ae87c9bc7baae0a18e78cbe498d967865c251cae20fffa0c34e5937ce118f845"],
+    "500": ["iosevkacharonmono/IosevkaCharonMono-Medium.ttf", "ec463b2041e58656fc26911a4d0cd42eca766cf4dd35023e33e643b80e0f8bbc"]
+  }},
+  {"id": "jetbrains", "name": "JetBrains Mono", "about": "моноширинний", "files": {
+    "400": ["jetbrainsmono/JetBrainsMono[wght].ttf", "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"]
+  }},
+  {"id": "golos", "name": "Golos Text", "about": "простий і чіткий", "files": {
+    "400": ["golostext/GolosText[wght].ttf", "7beaf350d662e9304e61f0781d90ff340ed013c04b2e56607a160db444be2a4c"]
+  }},
+  {"id": "manrope", "name": "Manrope", "about": "геометричний", "files": {
+    "400": ["manrope/Manrope[wght].ttf", "3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6"]
+  }},
+  {"id": "rubik", "name": "Rubik", "about": "м'які кути", "files": {
+    "400": ["rubik/Rubik[wght].ttf", "1b3a7437ba2af80e465e773ed60c5036d1ba6ace492d89046dbcf18fb31e4e88"]
+  }},
+  {"id": "montserrat", "name": "Montserrat", "about": "широкий", "files": {
+    "400": ["montserrat/Montserrat[wght].ttf", "0f7b311b2f3279e4eef9b2f968bcdbab6e28f4daeb1f049f4f278a902bcd82f7"]
+  }},
+  {"id": "plex", "name": "IBM Plex Sans", "about": "технічний", "files": {
+    "400": ["ibmplexsans/IBMPlexSans[wdth,wght].ttf", "3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3"]
+  }},
+  {"id": "condensed", "name": "Roboto Condensed", "about": "вузький, більше вміщує", "files": {
+    "400": ["robotocondensed/RobotoCondensed[wght].ttf", "dace262afcee68a5276f200d8026c57221735c0118ab5fda8c2c0d3dc409a8d0"]
+  }},
+  {"id": "exo", "name": "Exo 2", "about": "спортивний", "files": {
+    "400": ["exo2/Exo2[wght].ttf", "205a448676a2586f9c57c25f3d5c58ca8db7e6cf5edf7506783a010c6fe2bfb5"]
+  }},
+  {"id": "comfortaa", "name": "Comfortaa", "about": "круглий", "files": {
+    "400": ["comfortaa/Comfortaa[wght].ttf", "0fc3f45dc48b614db9c39181502544b37217ecbf8bee2fb35886992bc96c5bd3"]
+  }}
+]

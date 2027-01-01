@@ -1,0 +1,40 @@
+# Збирає вебзбірку (web/) і викладає на GitHub Pages. Стоковий образ для цього не потрібен, і на сайті його немає.
+# Один раз треба ввімкнути: Settings → Pages → Source: GitHub Actions.
+name: Сайт
+
+on:
+  push:
+    branches: [main]
+    paths: [web/**, src/**, firmware/**, patches/**, text/**, build.sh, .github/workflows/site.yml]
+  workflow_dispatch:
+
+concurrency: site
+
+jobs:
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Інструменти
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq fonts-inter fontconfig llvm emscripten
+          rustup toolchain install 1.97.1 --profile minimal --target thumbv7em-none-eabi
+          rustup default 1.97.1
+      - name: Збірка
+        run: ./build.sh --site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/site
+      - id: deploy
+        uses: actions/deploy-pages@v4

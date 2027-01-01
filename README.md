@@ -30,7 +30,13 @@
 > Лише для **CMF Watch Pro 2**: на Watch Pro та Watch 3 Pro не ставити.
 > Що саме перевірено, написано в [docs/testing.md](docs/testing.md).
 
-## Зібрати
+## Зібрати в браузері
+
+**[hampta.github.io/cmf-watch-fmc-uk](https://hampta.github.io/cmf-watch-fmc-uk/)**: виберіть свій стоковий
+`JX402_V1.0.0.73.bin`, потрібні частини й шрифти, навіть власні. Усе збирається на вашому пристрої, образ нікуди не
+надсилається. Повна збірка з Inter виходить така сама, байт у байт, як у терміналі.
+
+## Зібрати в терміналі
 
 Готового образу тут немає: у ньому прошивка виробника. Потрібен ваш стоковий `JX402_V1.0.0.73.bin` і Linux (перевірено
 на Ubuntu 24.04) з `git`, [`rustup`](https://rustup.rs) та [`uv`](https://docs.astral.sh/uv/):
@@ -48,6 +54,9 @@ rustup default 1.97.1
 |---|---|---|
 | `./build.sh JX402_V1.0.0.73.bin` | `dist/fmc-ukr.bin` | Inter, як у стоковій |
 | `./build.sh JX402_V1.0.0.73.bin mono` | `dist/fmc-ukr-mono.bin` | Iosevka та JetBrains Mono |
+
+Сайт збирає `./build.sh --site` (ще потрібен `emscripten`), публікує `.github/workflows/site.yml`. У репозиторії має бути
+ввімкнено **Settings → Pages → Source: GitHub Actions**.
 
 Скрипт перевіряє стоковий образ, бере FMC і Twemoji потрібних версій і за хвилину-дві складає образ.
 Збірка відтворювана: у вас має вийти той самий sha256, що й у [релізі](../../releases) цієї версії.

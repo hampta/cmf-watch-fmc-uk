@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self' blob: data:; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#dcdcd7" media="(prefers-color-scheme: light)">
+<title>Своя прошивка для CMF Watch Pro 2</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23000'/%3E%3Cpath d='M16 7v9l6 4' stroke='%23ff4a1c' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <button id="back" type="button" aria-label="Назад до збірки" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <h1 id="title" tabindex="-1">Своя прошивка</h1>
+  <div id="tools"></div>
+</header>
+<div class="stage" aria-hidden="true">
+  <div class="watch" id="watch"></div>
+  <p id="says"></p>
+</div>
+<main id="panel"></main>
+<div class="bar">
+  <progress id="progress" max="6" value="0" aria-label="Збірка" hidden></progress>
+  <button id="act" type="button">Вибрати стоковий образ</button>
+  <p id="status" role="status"></p>
+</div>
+<input type="file" id="stock" accept=".bin,application/octet-stream" aria-label="Стоковий образ" tabindex="-1">
+<input type="file" id="own" accept=".ttf,.otf" aria-label="Свій шрифт" multiple tabindex="-1">
+<noscript>Сторінці потрібен JavaScript: прошивка збирається в браузері.</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

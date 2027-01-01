@@ -1,4 +1,4 @@
-"""Моноширинні шрифти замість Inter: Iosevka для тексту, JetBrains Mono для великих цифр.
+"""Інші шрифти замість Inter: один для тексту, другий для великих цифр.
 
 Точковий шрифт Nothing (`font36n`, `nm*`) і символи, яких у нових шрифтах немає, лишаються стоковими.
 """
@@ -6,6 +6,7 @@
 import re
 import struct
 from pathlib import Path
+from typing import NamedTuple
 
 import freetype
 from wp2apps import bitfont
@@ -15,7 +16,7 @@ import glyphs
 # font28m.font: розмір 28, накреслення m
 TEXT_FONT = re.compile(r"(?:font|fnt|num)(\d+)(el|e|l|r|m)\.font")
 WEIGHTS = {"el": 200, "e": 200, "l": 300, "r": 400, "m": 500}
-IOSEVKA = {200: "Light", 300: "Light", 400: "Regular", 500: "Medium"}
+IOSEVKA = {300: "Light", 400: "Regular", 500: "Medium"}
 
 ADDED = set(map(ord, "ʼ₴"))  # чого бракує стоковому шрифту сповіщень
 
@@ -29,59 +30,114 @@ LETTERS = {
     *map(ord, "€₴№™"),
 } - {0xA0, 0xAD, *range(0x2028, 0x2030)}  # пробіли та невидимі знаки
 CAP_HEIGHT = 0.728  # висота великих літер Inter відносно розміру
+SAMPLE = "Сповіщення Налаштування Яскравість"
+SAMPLE_WIDTH = 19.17  # скільки займає цей текст в Inter Medium розміру 1
+
+
+class Family:
+    """Шрифт із файла на кожне накреслення або з одного змінного файла."""
+
+    def __init__(self, files: dict[int, bytes]):
+        """`files`: насиченість (400 звичайна) -> файл."""
+        self.faces = {weight: glyphs.open_face(data) for weight, data in files.items()}
+
+    def face(self, weight: int) -> freetype.Face:
+        nearest = min(self.faces, key=lambda found: (abs(found - weight), found))
+        face = self.faces[nearest]
+        glyphs.set_weight(face, weight)
+        return face
+
+    def check(self) -> None:
+        """Зупиняє збірку зі шрифтом, у якому немає цифр чи української."""
+        face = self.face(400)
+        missing = [letter for letter in NEEDED if not face.get_char_index(letter)]
+        if missing:
+            raise ValueError(f"у шрифті немає символів: {' '.join(missing)}")
+
+
+NEEDED = "0123456789:.,-/%+АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯабвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
+
+
+class Fonts(NamedTuple):
+    text: Family | None  # None: Inter
+    figures: Family | None  # від LARGE
+
+
+def mono(folder: Path) -> Fonts:
+    """Iosevka й JetBrains Mono з теки, куди їх кладе build.sh."""
+    text = {w: (folder / f"IosevkaCharonMono-{name}.ttf").read_bytes() for w, name in IOSEVKA.items()}
+    return Fonts(Family(text), Family({400: (folder / "JetBrainsMono.ttf").read_bytes()}))
 
 
 class Typeface:
-    """Шрифт, чиї великі літери такі самі заввишки, як в Inter того самого розміру."""
+    """Накреслення з великими літерами заввишки, як в Inter того самого розміру. `fit`: і текст не ширший."""
 
-    def __init__(self, path: Path, weight: int | None = None):
-        self.face = freetype.Face(str(path))
-        if weight is not None:
-            self.face.set_var_design_coords([weight])
-        self.face.set_char_size(1000 * 64)
-        self.face.load_char("Н", freetype.FT_LOAD_NO_HINTING)
-        self.scale = CAP_HEIGHT * 1000 * 64 / self.face.glyph.metrics.horiBearingY
+    def __init__(self, family: Family, weight: int, fit: bool):
+        self.family, self.weight = family, weight
+        face = self.face()
+        face.set_char_size(1000 * 64)
+        face.load_char("Н", freetype.FT_LOAD_NO_HINTING)
+        self.scale = CAP_HEIGHT * 1000 * 64 / face.glyph.metrics.horiBearingY
+        width = 0.0
+        for letter in SAMPLE:
+            face.load_char(letter, freetype.FT_LOAD_NO_HINTING)
+            width += face.glyph.linearHoriAdvance / 65536 / 1000
+        if fit:
+            self.scale *= min(1, SAMPLE_WIDTH * 1.02 / (width * self.scale))
+
+    def face(self) -> freetype.Face:
+        return self.family.face(self.weight)
 
     def has(self, code: int) -> bool:
-        return bool(self.face.get_char_index(code))
+        return bool(self.face().get_char_index(chr(code)))
 
     def render(self, size: int, code: int, bpp: int) -> bitfont.Glyph:
-        self.face.set_char_size(round(size * self.scale * 64))
-        return glyphs.draw(self.face, code, bpp)
+        face = self.face()
+        face.set_char_size(round(size * self.scale * 64))
+        return glyphs.draw(face, code, bpp)
 
 
-def replace(files: dict[str, bytes], folder: Path) -> dict[str, bytes]:
-    """Ті самі файли з новими літерами в шрифтах. `folder`: де лежать Iosevka й JetBrains Mono."""
+def replace(files: dict[str, bytes], fonts: Fonts) -> dict[str, bytes]:
+    """Ті самі файли з новими літерами в шрифтах."""
+    for family in filter(None, fonts):
+        family.check()
     result = dict(files)
     for name, data in files.items():
         # sans32: сповіщення й довгі тексти, літери такі самі, як у font32m
         if match := TEXT_FONT.fullmatch("font32m.font" if name == "sans32.font" else name):
-            weight = WEIGHTS[match[2]]
-            text = Typeface(folder / f"IosevkaCharonMono-{IOSEVKA[weight]}.ttf")
-            figures = Typeface(folder / "JetBrainsMono.ttf", weight)
+            size, weight = int(match[1]), WEIGHTS[match[2]]
+            text = fonts.text and Typeface(fonts.text, weight, fit=True)
+            figures = fonts.figures and Typeface(fonts.figures, weight, fit=False)
             font = bitfont.parse(data)
-            new = restyle(font, int(match[1]), text, figures)
-            if name == "sans32.font":
-                new |= {code: text.render(int(match[1]), code, font.bpp) for code in ADDED}
-            result[name] = write(font, new)
+            if font.head[0x29] == 0 and not (figures if size >= LARGE else text):
+                continue  # num*: або всі цифри нові, або жодної
+            new = restyle(font, size, text, figures)
+            if name == "sans32.font" and text:
+                new |= {code: text.render(size, code, font.bpp) for code in ADDED if text.has(code)}
+            result[name] = write(font, new) if new else data
     return result
 
 
-def restyle(font: bitfont.Font, size: int, text: Typeface, figures: Typeface) -> dict[int, bitfont.Glyph]:
+def restyle(
+    font: bitfont.Font, size: int, text: Typeface | None, figures: Typeface | None
+) -> dict[int, bitfont.Glyph]:
     """Нові символи для шрифту `font`."""
     unpacked = font.head[0x29] == 0  # шрифти num*: лише цифри, без стиснення
     new = {}
     for code, old in font.glyphs.items():
         face = figures if size >= LARGE and code in FIGURES else text
-        if code not in LETTERS or not face.has(code):
-            if unpacked and code != 0x20:
+        if face is None or code not in LETTERS or not face.has(code):
+            if unpacked and face and code != 0x20:
                 raise ValueError(f"у шрифті немає U+{code:04X}, а стоковий символ не стиснений")
             continue
         glyph = face.render(size, code, font.bpp)
         if code in FIGURES:
             glyph = no_wider(glyph, old.adv)
         new[code] = glyph
-    loosen(font, new, size, figures if size >= LARGE else text)
+    if digits := figures if size >= LARGE else text:
+        loosen(font, new, size, digits)
+    if not text:
+        return new
     space = bitfont.Glyph(text.render(size, ord("n"), font.bpp).adv, 0, 0, 0, 0, b"")
     return new | {code: space for code in (0x20, 0xA0) if code == 0x20 or code in font.glyphs}
 

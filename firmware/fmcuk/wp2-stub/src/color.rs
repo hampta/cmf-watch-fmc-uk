@@ -44,9 +44,23 @@ fn word(o: Obj, at: usize) -> Obj {
     unsafe { *(o.add(at) as *const Obj) }
 }
 
+/// Рядки «Приховане» і «Колір» у налаштуваннях. Кожну частину можна вимкнути під час збірки (src/program.py), тож тут
+/// усі три поєднання.
 pub extern "C" fn settings_layout(view: *mut u8) -> i32 {
     settings::layout::<false>(view, true, Some(add_row))
 }
+
+extern "C" fn only_hidden(view: *mut u8) -> i32 {
+    settings::layout::<false>(view, true, None)
+}
+
+extern "C" fn only_color(view: *mut u8) -> i32 {
+    settings::layout::<false>(view, false, Some(add_row))
+}
+
+#[unsafe(no_mangle)]
+#[used]
+static uk_settings: [extern "C" fn(*mut u8) -> i32; 2] = [only_hidden, only_color];
 
 fn choice() -> usize {
     usize::from(stub_ram().accent_choice).min(COLORS.len())

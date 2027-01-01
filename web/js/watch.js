@@ -1,0 +1,73 @@
+// Годинник показує частину, якої торкнулися, вибраними шрифтами.
+import { config, font, parts } from "./config.js";
+import { $ } from "./dom.js";
+
+const COLORS = ["#ff4a1c", "#ff5068", "#ffb000", "#3bd98a", "#1fd0e6", "#689dff", "#bd90ff", "#ff7ad2"];
+const icon = (path, kind = "") => `<i class="${kind}"><svg viewBox="0 0 24 24"><path d="${path}"/></svg></i>`;
+const SUN = "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1";
+const LAMP = "M8 13a5 5 0 118 0l-1 3H9zM10 20h4";
+const PHONE = "M8 3h8v18H8zM11 18h2";
+const CLOCK = "M12 6a6 6 0 100 12 6 6 0 000-12zM12 9v3l2 1M9 3h6M9 21h6";
+const GEAR = "M12 9a3 3 0 100 6 3 3 0 000-6zM12 3v3M12 18v3M3 12h3M18 12h3M6 6l2 2M16 16l2 2M6 18l2-2M16 8l2-2";
+const RUN = "M14 4h1M8 9l4-2 3 3 3 1M12 7l-2 6 4 2v5M10 13l-2 3H5";
+const HEART = "M12 20l-7-7a4 4 0 017-5 4 4 0 017 5z";
+const GRID = "M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z";
+
+const row = (kind, letter, name, text, count = "") =>
+  `<div class="card ${kind}"><i>${letter}</i><div><p>${name}</p><p>${text}</p></div>${count && `<b>${count}</b>`}</div>`;
+const list = (...items) => `<div class="list">${items.map(([path, name]) => `<p>${icon(path)}${name}</p>`).join("")}</div>`;
+
+const SCENES = {
+  messages: () => row("far top", "Д", "Дніпро", "Відбій тривоги") + row("near", "О", "Олена", "І хліб", "3") +
+    row("far bottom", "С", "Сусід", "Дякую!"),
+  alert: () => `<p>Дніпро</p><p class="large">Повітряна тривога</p><span class="pill">Прочитано</span>`,
+  workout: () => `<p class="soft">Біг надворі</p><p class="time small">00:24:10</p><p class="soft">Змах униз: сповіщення</p>`,
+  shade: () => `<p>10:39</p><div class="tiles">${icon(SUN)}${icon(LAMP)}${icon("M6 12h12", "on")}${icon(PHONE)}${icon(CLOCK)}${icon(GEAR)}</div><p class="soft">Не турбувати: увімк.</p>`,
+  player: () => `<p>Без бою</p><p class="soft">Океан Ельзи</p><div class="player">${icon("M17 6l-8 6 8 6zM7 6v12")}${icon("M9 6v12M15 6v12", "on")}${icon("M7 6l8 6-8 6zM17 6v12")}</div>`,
+  charge: () => `<div class="ring"><p class="time small">10:39</p><p class="soft">72%</p></div>`,
+  apps: () => list([GRID, "Зміна"], [RUN, "Тренування"], [HEART, "Пульс"]),
+  color: () => `<p>Колір</p><div class="dots">${COLORS.map((color) => `<i style="background:${color}"></i>`).join("")}</div>`,
+  ukrainian: () => `<p class="soft">Română</p><p class="language">Українська</p><p class="soft">Polski</p>`,
+  dates: () => `<p class="soft">П'ятниця</p><p class="time small">${config.on.has("dates") ? "30.12" : "12/30"}</p>`,
+  monday: () => {
+    const first = config.on.has("monday");
+    const days = first ? "ПВСЧПСН" : "НПВСЧПС";
+    const empty = first ? 4 : 5; // 1 січня 2027 — п'ятниця
+    return `<div class="month">${[...days].map((day) => `<span class="soft">${day}</span>`).join("")}${"<span></span>".repeat(empty)}${
+      Array.from({ length: 24 }, (_, i) => `<span${i ? "" : ' class="today"'}>${i + 1}</span>`).join("")}</div>`;
+  },
+  emoji: () => `<p class="emoji">🇺🇦 📦 🍞<br>🎄 ❤️‍🔥 🚲</p>`,
+  loader: () => list([GRID, "App Loader"], [GRID, "Бейдж"], [GRID, "Зміна"]),
+  face: () => `<p class="accent">${config.on.has("ukrainian") ? "Пт" : "Fri"} ${config.on.has("dates") ? "01.01" : "01/01"}</p><p class="time">10:39</p>`,
+};
+let scene = "face";
+
+export function show(name) {
+  scene = name;
+  const part = parts.find((found) => found.name === name);
+  const off = Boolean(part) && !config.on.has(name);
+  $("watch").className = `watch ${scene}`;
+  $("watch").innerHTML = SCENES[scene]();
+  $("watch").classList.toggle("off", off && !["dates", "monday"].includes(name));
+  $("says").textContent = !part || config.view !== "parts" ? "" : off ? "Вимкнено" : part.about;
+}
+
+export async function load(id) {
+  const found = font(id);
+  if (!found) return "Inter";
+  if (!found.face) {
+    const source = found.files[500] ?? found.files[400] ?? Object.values(found.files)[0];
+    const face = new FontFace(`font-${id}`, typeof source === "string" ? `url(${source})` : source, { weight: "100 900" });
+    document.fonts.add(face);
+    found.face = face.load();
+  }
+  await found.face;
+  return `"font-${id}"`;
+}
+
+export async function redraw() {
+  show(scene);
+  for (const id of ["text", "figures"]) {
+    document.documentElement.style.setProperty(`--${id}-font`, await load(config[id]));
+  }
+}

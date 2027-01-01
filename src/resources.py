@@ -6,7 +6,7 @@ import re
 import struct
 from pathlib import Path
 
-from wp2apps import bitfont, firmware, paths
+from wp2apps import bitfont, firmware
 
 import glyphs
 import strings
@@ -31,35 +31,32 @@ LANGUAGE_NAME = 313  # номер рядка з назвою мови: "Бълг
 FORMAT = re.compile(r"%[-+0#]*\d*(?:\.\d+)?(?:hh|h|ll|l)?[a-zA-Z%]")
 
 
-def build(loader: bytes, fonts: Path | None = None) -> bytes:
+def build(stock: bytes, chosen: frozenset[str], loader: bytes, fonts: typeface.Fonts | None) -> bytes:
     """Повертає новий `res.bin`.
 
-    `loader`: пакет App Loader, який прошивка сама ставить під час запуску. `fonts`: тека з моноширинними
-    шрифтами, якщо вони мають замінити Inter.
+    `loader`: пакет App Loader, який прошивка сама ставить під час запуску. `fonts`: шрифти замість Inter.
     """
-    (stock,) = paths.stock_resources("res")
     files = firmware.sdfs_files(stock)
     if pack(files) != stock:
         raise ValueError("не вдалося відтворити стоковий res.bin байт у байт")
-    texts = read_texts()
-    check(texts, files["bt_watch.eng"])
-    files = add_language(files, texts)
+    texts = read_texts() if "ukrainian" in chosen else {}
+    if texts:
+        check(texts, files["bt_watch.eng"])
+        files = add_language(files, texts)
+    # підписи екранів FMC українські за будь-якої мови
     add_letters(files, set("".join(texts.values())) | set(ALPHABET))
     messages = {name: files[name] for name in MESSAGE_FONTS}
     add_letters(messages, MESSAGE_LETTERS)
     files |= messages
     if fonts:
         files = typeface.replace(files, fonts)
-    files["L.pkg"] = loader
-    result = pack(files)
-    if len(result) > PARTITION_SIZE:
-        raise ValueError(f"res.bin завеликий: {len(result)} з {PARTITION_SIZE} байтів")
-    return result
+    if "loader" in chosen:
+        files["L.pkg"] = loader
+    return pack(files)
 
 
-def notification_font(fonts: Path | None = None) -> bytes:
+def notification_font(stock: bytes, fonts: typeface.Fonts | None) -> bytes:
     """Розділ `fonts.bin` зі шрифтом сповіщень: вузькі лапки й апостроф, а ще «ʼ» і «₴», яких не було."""
-    (stock,) = paths.stock_resources("fonts")
     files = firmware.sdfs_files(stock)
     if pack(files) != stock:
         raise ValueError("не вдалося відтворити стоковий fonts.bin байт у байт")
@@ -153,6 +150,8 @@ def verify_font(name: str, old: bitfont.Font, new: bitfont.Font, letters: set[st
         if chr(code) in QUOTES:
             continue
         same_box = new.glyphs[code][:5] == glyph[:5]
+        if same_box and new.glyphs[code].data.rstrip(b"\0") == glyph.data.rstrip(b"\0"):
+            continue  # у кінці буває доповнення нулями
         same_pixels = bitfont.unpack(new.glyphs[code], old.bpp) == bitfont.unpack(glyph, old.bpp)
         if not (same_box and same_pixels):
             raise ValueError(f"{name}: змінився символ U+{code:04X}")

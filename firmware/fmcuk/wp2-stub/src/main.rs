@@ -7,6 +7,7 @@ mod color;
 mod messages;
 mod workout;
 
+use core::mem::offset_of;
 use wp2_stub::font::{Font, TEXT28, TEXT32};
 use wp2_stub::{accent, applist, charge, music, music_widget, shade, StubHeader};
 
@@ -62,3 +63,26 @@ static wp2_texts: [u8; 256] = [0xFF; 256];
 #[unsafe(no_mangle)]
 #[used]
 static uk_upgrade_fonts: [&Font; 2] = [&TEXT28, &TEXT32];
+
+/// FMC without our screens. src/program.py turns a part off by copying its fields from here into HEADER; uk_fields has
+/// their offsets, in the order of program.FIELDS.
+#[unsafe(no_mangle)]
+#[used]
+static uk_plain: StubHeader = wp2_stub::HEADER;
+
+#[unsafe(no_mangle)]
+#[used]
+static uk_fields: [u16; 12] = [
+    offset_of!(StubHeader, applist_layout) as u16,
+    offset_of!(StubHeader, applist_grid_layout) as u16,
+    offset_of!(StubHeader, settings_layout) as u16,
+    offset_of!(StubHeader, gesture) as u16,
+    offset_of!(StubHeader, key) as u16,
+    offset_of!(StubHeader, popup) as u16,
+    offset_of!(StubHeader, buzz) as u16,
+    offset_of!(StubHeader, shade) as u16,
+    offset_of!(StubHeader, accent) as u16,
+    offset_of!(StubHeader, music) as u16,
+    offset_of!(StubHeader, music_widget) as u16,
+    offset_of!(StubHeader, charge) as u16,
+];

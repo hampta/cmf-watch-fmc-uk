@@ -3,6 +3,7 @@
 #
 #   ./build.sh JX402_V1.0.0.73.bin          текст шрифтом Inter, як у стоковій
 #   ./build.sh JX402_V1.0.0.73.bin mono     моноширинні Iosevka та JetBrains Mono
+#   ./build.sh --site                       dist/site: вебзбірка (web/), стоковий образ не потрібен
 #
 # Потрібні git, rustup, uv, llvm (llvm-objcopy, llvm-nm), fontconfig і шрифт Inter 4.0 (у Debian та Ubuntu fonts-inter).
 set -euo pipefail
@@ -14,17 +15,19 @@ FONTS_COMMIT=d50d12f162efc7bde4ce60f64b03949c56c9f317   # google/fonts
 TWEMOJI_COMMIT=b6b55fef1e8636b540a6d016a4729ca8cdf2e60b # twemoji, тег v17.0.3
 
 if [ $# -lt 1 ] || [ $# -gt 2 ] || [ "${2:-mono}" != mono ]; then
-    echo "Використання: ./build.sh JX402_V1.0.0.73.bin [mono]" >&2
+    echo "Використання: ./build.sh JX402_V1.0.0.73.bin [mono] або ./build.sh --site" >&2
     exit 2
 fi
-stock=$(realpath "$1")
 root=$(cd "$(dirname "$0")" && pwd)
 work=$root/.build
 sdk=$work/sdk
 
-if ! echo "$STOCK_SHA256  $stock" | sha256sum --check --status; then
-    echo "$1: це не стоковий образ JX402 1.0.0.73" >&2
-    exit 1
+if [ "$1" != --site ]; then
+    stock=$(realpath "$1")
+    if ! echo "$STOCK_SHA256  $stock" | sha256sum --check --status; then
+        echo "$1: це не стоковий образ JX402 1.0.0.73" >&2
+        exit 1
+    fi
 fi
 
 # fetch <тека> <адреса> <коміт>: рівно цей коміт, без історії
@@ -70,7 +73,7 @@ compile() {
 }
 
 mkdir -p "$work" "$root/dist"
-export GIT_LFS_SKIP_SMUDGE=1 CMF_WATCH_UTILS=$work/utils TWEMOJI=$work/twemoji PYTHONPATH=$root/src
+export GIT_LFS_SKIP_SMUDGE=1 TWEMOJI=$work/twemoji PYTHONPATH=$root/src
 fetch sdk https://github.com/cmf-tech-community/cmf-watch-sdk $SDK_COMMIT
 fetch twemoji https://github.com/jdecked/twemoji $TWEMOJI_COMMIT
 
@@ -82,10 +85,6 @@ python "$root/src/panel_fonts.py" "$sdk/fw/wp2-stub/src" "$sdk/firmwares/fmcuk/w
 compile fmcuk-wp2-stub
 compile wp2-loader
 
-# wp2apps шукає стоковий образ у теці cmf-watch-utils
-mkdir -p "$CMF_WATCH_UTILS/dumps/binaries/firmware"
-cp "$stock" "$CMF_WATCH_UTILS/dumps/binaries/firmware/JX402_V1.0.0.73.bin"
-
 # App Loader пакується так само, як у scripts/build-fw
 loader=$sdk/fw/target/thumbv7em-none-eabi/release/wp2-loader
 llvm-objcopy -O binary --set-section-flags .data=alloc,load,contents "$loader" "$work/loader.bin"
@@ -96,6 +95,13 @@ rm -f "$work/loader.wp2app"
 if [ ! -f "$work/emoji.rom" ] || [ -n "$(find "$root"/src/emoji_*.py -newer "$work/emoji.rom")" ]; then
     python "$root/src/emoji_rom.py" "$work/emoji.rom" # близько хвилини
 fi
+python "$root/src/kit.py" "$sdk/fw/target/thumbv7em-none-eabi/release/fmcuk-wp2-stub" "$work"
+
+if [ "$1" = --site ]; then
+    "$root/web/build.sh" "$work" "$sdk" "$root/dist/site"
+    exit
+fi
+
 fonts=()
 if [ "${2:-}" = mono ]; then
     font IosevkaCharonMono-Light.ttf iosevkacharonmono/IosevkaCharonMono-Light.ttf \
@@ -106,9 +112,8 @@ if [ "${2:-}" = mono ]; then
         ec463b2041e58656fc26911a4d0cd42eca766cf4dd35023e33e643b80e0f8bbc
     font JetBrainsMono.ttf jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf \
         48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda
-    fonts=("$work/fonts")
+    fonts=(--fonts "$work/fonts")
 fi
-python "$root/src/build.py" "$work" "${fonts[@]}"
 name=fmc-ukr${2:+-$2}.bin
-mv "$work/fmc-ukr.bin" "$root/dist/$name"
+python "$root/src/build.py" "$work" "$stock" "$root/dist/$name" "${fonts[@]}"
 (cd "$root/dist" && sha256sum "$name")

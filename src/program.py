@@ -4,14 +4,14 @@
 `firmware.put` зупиняє збірку, якщо на місці старих байтів лежить щось інше.
 """
 
+import json
 import struct
-import subprocess
 from pathlib import Path
+from typing import NamedTuple
 
-from wp2apps import emoji, firmware, paths
+from wp2apps import emoji, firmware
 
 LABEL = "fmcuk"  # Налаштування -> Про годинник -> Версія
-ELF = paths.ROOT / "fw/target/thumbv7em-none-eabi/release/fmcuk-wp2-stub"
 MESSAGES_VIEW = 22
 UPGRADE_FONTS = (0x101ECD48, 0x101EC220)  # Inter Medium 28 і 32, вшиті в програму
 PARTITIONS = {"res.bin": 10, "fonts.bin": 12}  # номери в таблиці версій
@@ -35,22 +35,74 @@ QUICK_REPLIES = (
 )
 
 
-def build(partitions: dict[str, bytes], emoji_rom: bytes, stub_file: Path) -> bytes:
-    """`app.bin` із FMC, українськими текстами й емодзі, що приймає саме ці розділи."""
-    subprocess.run(["llvm-objcopy", "-O", "binary", ELF, stub_file], check=True)
+# поля заголовка FMC у порядку uk_fields із main.rs і частини (parts.py), яким вони потрібні
+FIELDS = (
+    ("applist_layout", {"apps"}),
+    ("applist_grid_layout", {"apps"}),
+    ("settings_layout", {"apps", "color"}),
+    ("gesture", {"workout"}),
+    ("key", {"workout", "color"}),
+    ("popup", {"alert"}),
+    ("buzz", {"alert"}),
+    ("shade", {"shade"}),
+    ("accent", {"color"}),
+    ("music", {"player"}),
+    ("music_widget", {"player"}),
+    ("charge", {"charge"}),
+)
+
+
+class Stub(NamedTuple):
+    """Зібраний код FMC з нашими екранами (kit.py)."""
+
+    code: bytes
+    symbols: dict[str, int]
+
+    @classmethod
+    def read(cls, folder: Path) -> "Stub":
+        return cls((folder / "stub.bin").read_bytes(), json.loads((folder / "kit.json").read_text()))
+
+    def at(self, name: str) -> int:
+        """Де в `code` лежить таблиця."""
+        return self.symbols[name] - firmware.APP_VBASE - firmware.STUB_OFFSET
+
+    def without(self, chosen: frozenset[str]) -> bytes:
+        """Код, у якому замість невибраних екранів ті, що у звичайній FMC."""
+        code, plain = bytearray(self.code), self.at("uk_plain")
+        offsets = struct.unpack_from(f"<{len(FIELDS)}H", code, self.at("uk_fields"))
+        for offset, (name, parts) in zip(offsets, FIELDS, strict=True):
+            if not parts & chosen:
+                code[offset : offset + 4] = code[plain + offset : plain + offset + 4]
+            elif name == "settings_layout" and not parts <= chosen:
+                variant = self.at("uk_settings") + 4 * ("color" in chosen)
+                code[offset : offset + 4] = code[variant : variant + 4]
+        return bytes(code)
+
+
+def build(
+    stock: bytes, partitions: dict[str, bytes], stub: Stub, emoji_rom: bytes, chosen: frozenset[str]
+) -> bytes:
+    """`app.bin` із FMC і вибраними частинами, що приймає саме ці розділи."""
     emoji.rom = lambda data: data  # блок уже готовий (emoji_rom.py), пакувати його не треба
-    app = bytearray(
-        firmware.patch(paths.stock_app(), stub_file.read_bytes(), weak=350, label=LABEL, emoji=emoji_rom)
-    )
-    put_texts(app)
-    put_emoji(app)
-    # екран згас: стокова функція веде на циферблат, наша спершу перевіряє, чи не триває тренування
-    firmware.put(app, 0x1005E174, struct.pack("<I", 0x1005D969), struct.pack("<I", symbol("uk_timeout") | 1))
-    put_messages(app)
-    put_upgrade_fonts(app)
-    put_pointer(app, *firmware.ACCENT_FACES)  # FMC ставить сюди пастельні кольори прошивки Ember
-    day_before_month(app)
-    week_from_monday(app)
+    rom = emoji_rom if "emoji" in chosen else None
+    app = bytearray(firmware.patch(stock, stub.without(chosen), weak=350, label=LABEL, emoji=rom))
+    put_upgrade_fonts(app, stub.symbols)
+    if "ukrainian" in chosen:
+        put_texts(app, stub.symbols)
+    if rom:
+        put_emoji(app, stub.symbols)
+    if "workout" in chosen:
+        # екран згас: стокова функція веде на циферблат, наша спершу перевіряє, чи не триває тренування
+        ours = stub.symbols["uk_timeout"] | 1
+        firmware.put(app, 0x1005E174, struct.pack("<I", 0x1005D969), struct.pack("<I", ours))
+    if "messages" in chosen:
+        put_messages(app, stub.symbols)
+    if "color" in chosen:
+        put_pointer(app, *firmware.ACCENT_FACES)  # FMC ставить сюди пастельні кольори прошивки Ember
+    if "dates" in chosen:
+        day_before_month(app)
+    if "monday" in chosen:
+        week_from_monday(app)
     for name, content in partitions.items():
         expect(app, PARTITIONS[name], content)
     firmware.fix_acth(app)
@@ -90,16 +142,6 @@ def put_same_size(app: bytearray, address: int, old: str, new: str) -> None:
     firmware.put(app, address, before, new.encode().ljust(len(before), b"\0"))
 
 
-def symbol(name: str) -> int:
-    """Адреса функції чи змінної з коду FMC."""
-    listing = subprocess.run(["llvm-nm", ELF], capture_output=True, text=True, check=True).stdout
-    for line in listing.splitlines():
-        address, _, found = line.split(" ", 2)
-        if found == name:
-            return int(address, 16)
-    raise KeyError(name)
-
-
 # --- тексти в самій програмі --------------------------------------------------
 
 
@@ -132,7 +174,7 @@ class TextRoom:
         return span[0] - len(data)
 
 
-def put_texts(app: bytearray) -> None:
+def put_texts(app: bytearray, symbols: dict[str, int]) -> None:
     """Тексти, які лежать не у файлі мови, а у програмі. На кожен вказує один покажчик."""
     upgrade = [0x101EC3A0 + 4 * i for i in range(len(UPGRADE_TEXTS))]
     replies = [0x101F40D8 + 4 * i for i in range(len(QUICK_REPLIES))]
@@ -167,7 +209,7 @@ def put_texts(app: bytearray) -> None:
     room.reclaim(0x1022524A, 0x10225317)  # швидкі відповіді; між ними пʼять байтів списку іншої мови
     room.reclaim(0x1022531C, 0x10225334)
     room.reclaim(0x102191B8, 0x102191EC)  # світовий час
-    spare = symbol("wp2_texts")
+    spare = symbols["wp2_texts"]
     room.add(spare, spare + 256)
     for pointer, text in sorted(texts.items(), key=lambda item: -len(item[1].encode())):
         put_pointer(app, pointer, room.store(text))
@@ -187,19 +229,19 @@ def weak_vibration(app: bytearray) -> int:
     return pointer
 
 
-def put_upgrade_fonts(app: bytearray) -> None:
+def put_upgrade_fonts(app: bytearray, symbols: dict[str, int]) -> None:
     """Екран оновлення не читає шрифтів із ресурсів, бо вони саме переписуються. Два його власні мають лише
     літери стокових текстів, без «і», «я», «щ». Чого в них немає, LVGL шукає в наступному шрифті (fallback).
     """
     for i, font in enumerate(UPGRADE_FONTS):
-        ours = read_pointer(app, symbol("uk_upgrade_fonts") + 4 * i)
+        ours = read_pointer(app, symbols["uk_upgrade_fonts"] + 4 * i)
         firmware.put(app, font + 24, bytes(4), struct.pack("<I", ours))
 
 
 # --- сповіщення ---------------------------------------------------------------
 
 
-def put_messages(app: bytearray) -> None:
+def put_messages(app: bytearray, symbols: dict[str, int]) -> None:
     """Екран 22 (список) і вікно 0x105 (нове повідомлення) малює firmware/fmcuk/wp2-stub/src/messages.rs."""
     start, end = (
         read_pointer(app, pointers[0])
@@ -210,25 +252,25 @@ def put_messages(app: bytearray) -> None:
         if rest[1] == MESSAGES_VIEW:
             if presenter != 0x10071B6D:
                 raise ValueError(f"список сповіщень малює {presenter:#x}")
-            record = firmware.VIEW_RECORD.pack(name, symbol("uk_messages") | 1, 0, *rest)
+            record = firmware.VIEW_RECORD.pack(name, symbols["uk_messages"] | 1, 0, *rest)
             start = address - firmware.APP_VBASE
             app[start : start + len(record)] = record
             break
     else:
         raise ValueError("немає екрана зі списком сповіщень")
-    window = struct.pack("<I", 0x1006A7A1), struct.pack("<I", symbol("uk_message_box") | 1)
+    window = struct.pack("<I", 0x1006A7A1), struct.pack("<I", symbols["uk_message_box"] | 1)
     firmware.put(app, 0x100014E4, *window)
 
 
 # --- емодзі -------------------------------------------------------------------
 
 
-def put_emoji(app: bytearray) -> None:
+def put_emoji(app: bytearray, symbols: dict[str, int]) -> None:
     """Підключає до стокового читача емодзі функції з fw/wp2-stub/src/emoji.rs."""
 
     def redirect(address: int, old: int, new: str) -> None:
         call = firmware.thumb_bl
-        firmware.put(app, address, call(address, old), call(address, symbol(new) & ~1))
+        firmware.put(app, address, call(address, old), call(address, symbols[new] & ~1))
 
     # покажчик на всі картинки лишається у флеші: пам'ять під нього не виділяється і не звільняється
     redirect(0x10182A20, 0x101825C4, "wp2_emoji_index")
@@ -238,7 +280,7 @@ def put_emoji(app: bytearray) -> None:
     # _lv_txt_encoded_next у LVGL: наступний символ тексту, тепер разом зі складеними емодзі
     stock_next = 0x101CC815
     firmware.put(
-        app, 0x102574F7, struct.pack("<I", stock_next), struct.pack("<I", symbol("wp2_txt_next") | 1)
+        app, 0x102574F7, struct.pack("<I", stock_next), struct.pack("<I", symbols["wp2_txt_next"] | 1)
     )
 
 
