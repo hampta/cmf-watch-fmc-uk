@@ -38,6 +38,7 @@ fetch() {
         git -C "$folder" fetch -q --depth 1 origin "$3"
     fi
     git -C "$folder" checkout -qf "$3"
+    git -C "$folder" clean -qfd
 }
 
 # font <файл> <шлях у google/fonts> <sha256>
@@ -54,8 +55,22 @@ python() {
     (cd "$sdk" && uv run --locked --with pillow --with freetype-py --with numpy python "$@")
 }
 
+# compile <пакунок>: коли LLVM бракує регістрів, rustc 1.97 мовчить і видає зіпсований код, тож перевіряємо самі
+compile() {
+    local log=$work/$1.log
+    if ! (cd "$sdk/fw" && cargo rustc --release -p "$1" --bin "$1" -- -C llvm-args=-print-after=virtregrewriter) 2>"$log"; then
+        grep -A12 '^error' "$log" >&2
+        exit 1
+    fi
+    if grep -B9999 FailedRegAlloc "$log" | grep '^# Machine code for function' | tail -n 1; then
+        echo "$1: цій функції бракує регістрів, розбийте її на менші" >&2
+        rm "$sdk/fw/target/thumbv7em-none-eabi/release/$1" # щоб наступного разу перевірка повторилася
+        exit 1
+    fi
+}
+
 mkdir -p "$work" "$root/dist"
-export GIT_LFS_SKIP_SMUDGE=1
+export GIT_LFS_SKIP_SMUDGE=1 CMF_WATCH_UTILS=$work/utils TWEMOJI=$work/twemoji PYTHONPATH=$root/src
 fetch sdk https://github.com/cmf-tech-community/cmf-watch-sdk $SDK_COMMIT
 fetch twemoji https://github.com/jdecked/twemoji $TWEMOJI_COMMIT
 
@@ -63,10 +78,11 @@ fetch twemoji https://github.com/jdecked/twemoji $TWEMOJI_COMMIT
 git -C "$sdk" apply "$root/patches/cmf-watch-sdk-stub-v54.patch"
 mkdir -p "$sdk/firmwares/fmcuk"
 cp -r "$root/firmware/fmcuk/." "$sdk/firmwares/fmcuk/"
-(cd "$sdk/fw" && cargo build --release -p fmcuk-wp2-stub -p wp2-loader)
+python "$root/src/panel_fonts.py" "$sdk/fw/wp2-stub/src" "$sdk/firmwares/fmcuk/wp2-stub/src"
+compile fmcuk-wp2-stub
+compile wp2-loader
 
 # wp2apps шукає стоковий образ у теці cmf-watch-utils
-export CMF_WATCH_UTILS=$work/utils TWEMOJI=$work/twemoji PYTHONPATH=$root/src
 mkdir -p "$CMF_WATCH_UTILS/dumps/binaries/firmware"
 cp "$stock" "$CMF_WATCH_UTILS/dumps/binaries/firmware/JX402_V1.0.0.73.bin"
 

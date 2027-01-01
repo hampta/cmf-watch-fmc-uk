@@ -12,6 +12,8 @@ from wp2apps import emoji, firmware, paths
 
 LABEL = "fmcuk"  # Налаштування -> Про годинник -> Версія
 ELF = paths.ROOT / "fw/target/thumbv7em-none-eabi/release/fmcuk-wp2-stub"
+MESSAGES_VIEW = 22
+UPGRADE_FONTS = (0x101ECD48, 0x101EC220)  # Inter Medium 28 і 32, вшиті в програму
 PARTITIONS = {"res.bin": 10, "fonts.bin": 12}  # номери в таблиці версій
 
 LANGUAGE_CODE = "uk"
@@ -42,6 +44,11 @@ def build(partitions: dict[str, bytes], emoji_rom: bytes, stub_file: Path) -> by
     )
     put_texts(app)
     put_emoji(app)
+    # екран згас: стокова функція веде на циферблат, наша спершу перевіряє, чи не триває тренування
+    firmware.put(app, 0x1005E174, struct.pack("<I", 0x1005D969), struct.pack("<I", symbol("uk_timeout") | 1))
+    put_messages(app)
+    put_upgrade_fonts(app)
+    put_pointer(app, *firmware.ACCENT_FACES)  # FMC ставить сюди пастельні кольори прошивки Ember
     day_before_month(app)
     week_from_monday(app)
     for name, content in partitions.items():
@@ -153,6 +160,8 @@ def put_texts(app: bytearray) -> None:
             raise ValueError(f"{pointer:#x}: там не {old!r}")
         texts[pointer] = new
 
+    texts[weak_vibration(app)] = "Слабка"
+
     room = TextRoom(app)
     room.reclaim(0x10209196, 0x1020925D)  # оновлення й назва мови
     room.reclaim(0x1022524A, 0x10225317)  # швидкі відповіді; між ними пʼять байтів списку іншої мови
@@ -167,6 +176,48 @@ def put_texts(app: bytearray) -> None:
     put_same_size(app, 0x10218D71, "/30 Mins ", "/30 хв ")
     put_same_size(app, 0x102405FB, "Text", "--")  # напис, поки екран не має даних (рівень стресу)
     put_same_size(app, 0x10224997, "bg", LANGUAGE_CODE)  # код мови, він же кінець імені файла
+
+
+def weak_vibration(app: bytearray) -> int:
+    """Покажчик на підпис рівня вібрації, який додає FMC: слово лежить одразу за ним."""
+    end = app.index(b"Weak\0", firmware.WEAK_FORMAT + 16 - firmware.APP_VBASE)
+    pointer = firmware.APP_VBASE + end - 8
+    if read_text(app, read_pointer(app, pointer)) != "Weak":
+        raise ValueError("підпис слабкої вібрації не там, де очікувалося")
+    return pointer
+
+
+def put_upgrade_fonts(app: bytearray) -> None:
+    """Екран оновлення не читає шрифтів із ресурсів, бо вони саме переписуються. Два його власні мають лише
+    літери стокових текстів, без «і», «я», «щ». Чого в них немає, LVGL шукає в наступному шрифті (fallback).
+    """
+    for i, font in enumerate(UPGRADE_FONTS):
+        ours = read_pointer(app, symbol("uk_upgrade_fonts") + 4 * i)
+        firmware.put(app, font + 24, bytes(4), struct.pack("<I", ours))
+
+
+# --- сповіщення ---------------------------------------------------------------
+
+
+def put_messages(app: bytearray) -> None:
+    """Екран 22 (список) і вікно 0x105 (нове повідомлення) малює firmware/fmcuk/wp2-stub/src/messages.rs."""
+    start, end = (
+        read_pointer(app, pointers[0])
+        for pointers in (firmware.VIEW_START_LITERALS, firmware.VIEW_END_LITERALS)
+    )
+    for address in range(start, end, firmware.VIEW_RECORD.size):
+        name, _, presenter, *rest = firmware.VIEW_RECORD.unpack_from(app, address - firmware.APP_VBASE)
+        if rest[1] == MESSAGES_VIEW:
+            if presenter != 0x10071B6D:
+                raise ValueError(f"список сповіщень малює {presenter:#x}")
+            record = firmware.VIEW_RECORD.pack(name, symbol("uk_messages") | 1, 0, *rest)
+            start = address - firmware.APP_VBASE
+            app[start : start + len(record)] = record
+            break
+    else:
+        raise ValueError("немає екрана зі списком сповіщень")
+    window = struct.pack("<I", 0x1006A7A1), struct.pack("<I", symbol("uk_message_box") | 1)
+    firmware.put(app, 0x100014E4, *window)
 
 
 # --- емодзі -------------------------------------------------------------------

@@ -16,6 +16,14 @@ TEXTS = Path(__file__).resolve().parents[1] / "text" / "uk.txt"
 QUOTES = set("‘’“”")  # у стокових шрифтах завширшки з ієрогліф: «зв’ язок»
 ALPHABET = "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯабвгґдеєжзиіїйклмнопрстуфхцчшщьюя"
 
+# сповіщення пишуть люди, тож у їхніх шрифтах потрібна вся кирилиця, латиниця з діакритикою і звичайні знаки
+MESSAGE_FONTS = ("font24m.font", "font28m.font", "font32m.font")
+MESSAGE_LETTERS = {
+    *map(chr, range(0xA1, 0x180)),
+    *map(chr, range(0x400, 0x460)),
+    *"ґҐ–—‘’“”„•…‰‹›€₴№™−",
+} - {"\xad", "ŉ"}  # невидимий знак і літера, якої немає в Inter
+
 PARTITION_SIZE = 10 << 20
 LANGUAGE_NAME = 313  # номер рядка з назвою мови: "Български" у всіх файлах мов
 
@@ -37,6 +45,9 @@ def build(loader: bytes, fonts: Path | None = None) -> bytes:
     check(texts, files["bt_watch.eng"])
     files = add_language(files, texts)
     add_letters(files, set("".join(texts.values())) | set(ALPHABET))
+    messages = {name: files[name] for name in MESSAGE_FONTS}
+    add_letters(messages, MESSAGE_LETTERS)
+    files |= messages
     if fonts:
         files = typeface.replace(files, fonts)
     files["L.pkg"] = loader

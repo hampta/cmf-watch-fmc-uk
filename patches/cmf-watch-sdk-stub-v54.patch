@@ -1,8 +1,8 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 20e9007..41b0c1c 100644
+index 20e9007..b6ec64e 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -44,6 +44,13 @@ dependencies = [
+@@ -44,6 +44,14 @@ dependencies = [
   "wp2-core",
  ]
  
@@ -10,12 +10,655 @@ index 20e9007..41b0c1c 100644
 +name = "fmcuk-wp2-stub"
 +version = "0.1.0"
 +dependencies = [
++ "wp2-core",
 + "wp2-stub",
 +]
 +
  [[package]]
  name = "wp2-core"
  version = "0.1.0"
+diff --git a/fw/wp2-core/src/accent.rs b/fw/wp2-core/src/accent.rs
+index e0214c4..922695f 100644
+--- a/fw/wp2-core/src/accent.rs
++++ b/fw/wp2-core/src/accent.rs
+@@ -355,6 +355,12 @@ pub fn soft(rgb: u16) -> (u16, u16) {
+     (pack(color), pack(ink))
+ }
+ 
++/// What goes on a fill of `rgb`: black, or white where the stock has it, on its orange and on darker colors.
++pub fn ink(rgb: u16) -> u16 {
++    let [r, g, b] = rgb888(rgb);
++    if r * 299 + g * 587 + b * 114 > 128_000 { 0 } else { 0xFFFF }
++}
++
+ /// Redraws a decoded stock picture (RGB565, or RGB565 + alpha with `bpp` 3) from the stock accent to `to`, a color and its ink ([`soft`]). A pixel
+ /// that mixes the accent with white and black (an edge, a tick on a button) keeps its shares; any other color stays,
+ /// the stock's danger red (0xD0C4) with them. A picture with no pixel of the exact accent is left as it is, and
+diff --git a/fw/wp2-core/src/air_alert.rs b/fw/wp2-core/src/air_alert.rs
+new file mode 100644
+index 0000000..1ba99e1
+--- /dev/null
++++ b/fw/wp2-core/src/air_alert.rs
+@@ -0,0 +1,88 @@
++//! Повідомлення про повітряну тривогу серед сповіщень: за ними годинник вібрує інакше.
++
++#[derive(Debug, PartialEq, Clone, Copy)]
++pub enum Alert {
++    Raid,
++    Clear,
++}
++
++/// Що каже повідомлення. Назва й текст шукаються разом: застосунки пишуть «Повітряна тривога» то там, то там.
++pub fn read(title: &[u8], body: &[u8]) -> Option<Alert> {
++    let has = |word| contains(title, word) || contains(body, word);
++    if has("відбій") && (has("тривог") || has("загроз") || only(body, "відбій")) {
++        Some(Alert::Clear)
++    } else if has("повітрян") && has("тривог") {
++        Some(Alert::Raid)
++    } else {
++        None
++    }
++}
++
++/// Чи є в тексті `word` (малими літерами), байдуже, великими літерами він там чи ні.
++fn contains(text: &[u8], word: &str) -> bool {
++    let text = valid(text);
++    text.char_indices().any(|(at, _)| {
++        let mut rest = text[at..].chars().map(small);
++        word.chars().all(|c| rest.next() == Some(c))
++    })
++}
++
++/// Чи немає в тексті інших літер, крім `word`.
++fn only(text: &[u8], word: &str) -> bool {
++    valid(text).chars().map(small).filter(|c| ('\u{400}'..'\u{530}').contains(c) || c.is_ascii_alphanumeric()).eq(word.chars())
++}
++
++/// Текст до нуля; недописану останню літеру відкинуто.
++fn valid(text: &[u8]) -> &str {
++    let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
++    match core::str::from_utf8(&text[..end]) {
++        Ok(text) => text,
++        Err(e) => core::str::from_utf8(&text[..e.valid_up_to()]).unwrap_or(""),
++    }
++}
++
++fn small(c: char) -> char {
++    let by = match c {
++        'А'..='Я' => 0x20,
++        'Ѐ'..='Џ' => 0x50,
++        _ => return c,
++    };
++    char::from_u32(c as u32 + by).unwrap_or(c)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn check(title: &str, body: &str) -> Option<Alert> {
++        read(title.as_bytes(), body.as_bytes())
++    }
++
++    #[test]
++    fn messages() {
++        for (title, body) in [
++            ("Повітряна тривога", "Дніпро"),
++            ("Дніпро", "🔴 ПОВІТРЯНА ТРИВОГА! Пройдіть в укриття"),
++            ("Канал", "Оголошено повітряну тривогу"),
++        ] {
++            assert_eq!(check(title, body), Some(Alert::Raid), "{title}: {body}");
++        }
++        for (title, body) in [
++            ("Повітряна тривога", "Відбій тривоги"),
++            ("Дніпро", "🟢 ВІДБІЙ повітряної тривоги"),
++            ("Дніпро", "🟢 Відбій!"),
++        ] {
++            assert_eq!(check(title, body), Some(Alert::Clear), "{title}: {body}");
++        }
++        for (title, body) in [("Олена", "Без тривог"), ("Олена", "відбій, не їдь"), ("Погода", "Повітряна маса"), ("", "")] {
++            assert_eq!(check(title, body), None, "{title}: {body}");
++        }
++    }
++
++    #[test]
++    fn cut_text() {
++        let text = "Повітряна тривога є".as_bytes();
++        assert_eq!(read(b"", &text[..text.len() - 1]), Some(Alert::Raid));
++        assert_eq!(read(b"", "тиша\0повітряна тривога".as_bytes()), None);
++    }
++}
+diff --git a/fw/wp2-core/src/dial.rs b/fw/wp2-core/src/dial.rs
+new file mode 100644
+index 0000000..91f3f07
+--- /dev/null
++++ b/fw/wp2-core/src/dial.rs
+@@ -0,0 +1,525 @@
++//! Сповіщення на круглому екрані: смуги від краю до краю, барабан зі співрозмовниками і хто що написав.
++
++use crate::notes::{ENTRIES, ENTRY};
++
++/// ширина й висота екрана
++pub const SIDE: usize = 466;
++const ONE: i32 = 16; // частка пікселя
++const MID: i32 = SIDE as i32 * ONE / 2;
++/// радіус, до якого сягають смуги: до краю скла лишається десять пікселів
++const RADIUS: i32 = 223 * ONE;
++
++fn root(x: i32) -> i32 {
++    x.max(0).unsigned_abs().isqrt() as i32
++}
++
++/// Половина ширини смуги `y0..y1` на висоті `y`, усе в частках пікселя. Смуга — це частина круга між двома лініями, її
++/// кути закруглені радіусом `r`: коло радіуса `r` котиться всередині неї.
++fn half_width(y: i32, y0: i32, y1: i32, r: i32) -> i32 {
++    let inner = RADIUS - r;
++    let (low, high) = ((y0 + r).max(MID - inner), (y1 - r).min(MID + inner));
++    if y < y0 || y > y1 || low > high {
++        return 0;
++    }
++    let at = (MID + (y - MID) * (inner / ONE) / (RADIUS / ONE)).clamp(low, high);
++    let (up, off) = (at - MID, at - y);
++    if off.abs() > r { 0 } else { root(inner * inner - up * up) + root(r * r - off * off) }
++}
++
++/// Найменша половина ширини тексту в пікселях, якщо він займає рядки `y0..y1`.
++pub fn room(y0: i32, y1: i32) -> i32 {
++    let half = |y: i32| root((RADIUS / ONE) * (RADIUS / ONE) - (y - MID / ONE) * (y - MID / ONE));
++    half(y0).min(half(y1))
++}
++
++/// `part` із 64 кольору `b` поверх `a`.
++fn blend(a: u16, b: u16, part: u32) -> u16 {
++    let (a, b) = (u32::from(a), u32::from(b));
++    let one = |shift: u32, mask: u32| ((a >> shift & mask) * (64 - part) + (b >> shift & mask) * part + 32) >> 6 << shift;
++    (one(11, 31) | one(5, 63) | one(0, 31)) as u16
++}
++
++/// Той самий колір, темніший: `part` із 64.
++pub fn shade(color: u16, part: u32) -> u16 {
++    blend(0, color, part)
++}
++
++/// Малює на чорному полотні екрана ту частину смуги, яка потрапляє між рядками `seen`.
++pub fn band(pixels: &mut [u16], y0: i32, y1: i32, radius: i32, color: u16, seen: (i32, i32)) {
++    let radius = radius.min((y1 - y0) / 2);
++    if radius <= 0 {
++        return;
++    }
++    for y in y0.max(seen.0)..y1.min(seen.1) {
++        let row = &mut pixels[y as usize * SIDE..][..SIDE];
++        let halves = [2, 6, 10, 14].map(|part| half_width(y * ONE + part, y0 * ONE, y1 * ONE, radius * ONE));
++        let (least, most) = halves.iter().fold((i32::MAX, 0), |(a, b), &h| (a.min(h), b.max(h)));
++        if most == 0 {
++            continue;
++        }
++        let (full, end) = ((MID + least) / ONE, ((MID + most + ONE - 1) / ONE).min(SIDE as i32));
++        for x in full.max(MID / ONE)..end {
++            let covered: i32 = halves.iter().map(|h| (MID + h - x * ONE).clamp(0, ONE)).sum();
++            let c = shade(color, covered as u32);
++            row[x as usize] = c;
++            row[SIDE - 1 - x as usize] = c;
++        }
++        let full = full.max(MID / ONE) as usize;
++        row[SIDE - full..full].fill(color);
++    }
++}
++
++pub const ALL: (i32, i32) = (0, SIDE as i32);
++
++/// Кружечок радіуса `radius` із пташкою всередині, центр у (`cx`, `cy`).
++pub fn tick(pixels: &mut [u16], cx: i32, cy: i32, radius: i32, disc: u16, ink: u16) {
++    // пташка в частках радіуса зі знаменником 64: ліворуч, унизу, праворуч
++    const POINTS: [(i32, i32); 3] = [(-26, 2), (-8, 20), (28, -18)];
++    let points = POINTS.map(|(x, y)| (x * radius * ONE / 64, y * radius * ONE / 64));
++    let half = radius * ONE / 13;
++    let cover = |far: i32, edge: i32| (4 * (edge - far) + 32).clamp(0, 64) as u32;
++    for y in (cy - radius - 1).max(0)..(cy + radius + 1).min(SIDE as i32) {
++        for x in (cx - radius - 1).max(0)..(cx + radius + 1).min(SIDE as i32) {
++            let (px, py) = ((x - cx) * ONE + ONE / 2, (y - cy) * ONE + ONE / 2);
++            let inside = cover(root(px * px + py * py), radius * ONE);
++            if inside == 0 {
++                continue;
++            }
++            let line = points.windows(2).map(|ends| {
++                let ((ax, ay), (bx, by)) = (ends[0], ends[1]);
++                let (dx, dy) = (bx - ax, by - ay);
++                let along = (((px - ax) * dx + (py - ay) * dy).clamp(0, dx * dx + dy * dy)) / ((dx * dx + dy * dy) / 256);
++                let (ox, oy) = (px - ax - dx * along / 256, py - ay - dy * along / 256);
++                root(ox * ox + oy * oy)
++            });
++            let pixel = &mut pixels[y as usize * SIDE + x as usize];
++            *pixel = blend(blend(*pixel, disc, inside), ink, cover(line.min().unwrap_or(i32::MAX / 8), half));
++        }
++    }
++}
++
++/// Сірий колір із яскравістю 0..=255, без зеленого відтінку, який дає зайвий біт RGB565.
++pub fn grey(v: i32) -> u16 {
++    let v = v as u16 >> 3;
++    v << 11 | v << 6 | v
++}
++
++/// Скільки прокрутки від одного співрозмовника до наступного.
++pub const PITCH: i32 = 110;
++pub const UNIT: i32 = 256;
++const GAP: i32 = 10;
++const SMALL: i32 = 40;
++const LARGE: i32 = 84;
++
++/// Місце на барабані.
++#[derive(Debug, PartialEq, Clone, Copy)]
++pub struct Place {
++    pub y: i32,
++    /// половина висоти смуги
++    pub half: i32,
++    /// UNIT посередині, 0 за одне місце від неї
++    pub near: i32,
++}
++
++/// `at`: на скільки місць, помножених на UNIT, співрозмовник нижче за середину.
++pub fn place(at: i32) -> Place {
++    let far = at.abs();
++    let near = (UNIT - far).max(0);
++    let first = LARGE + GAP + SMALL;
++    let off = if far <= UNIT { first * far / UNIT } else { first + (2 * SMALL + GAP) * (far - UNIT) / UNIT };
++    Place { y: MID / ONE + off * at.signum(), half: SMALL + (LARGE - SMALL) * near / UNIT, near }
++}
++
++/// Від `a` до `b`, коли `near` іде від 0 до UNIT.
++pub fn mix(a: i32, b: i32, near: i32) -> i32 {
++    a + (b - a) * near / UNIT
++}
++
++// запис про повідомлення: +0 місце (1 найновіше, 0 порожній), +1 вид, +4 час, +8 назва, +0x44 текст
++const TITLE: usize = 8;
++const BODY: usize = 0x44;
++const REMINDER: u8 = 0x29; // перед текстом нагадування чотири байти номера
++
++pub type Entry = [u8; ENTRY];
++pub type List = [Entry; ENTRIES];
++
++fn text(raw: &[u8]) -> &[u8] {
++    &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())]
++}
++
++pub fn title(entry: &Entry) -> &[u8] {
++    text(&entry[TITLE..BODY])
++}
++
++pub fn body(entry: &Entry) -> &[u8] {
++    text(&entry[if entry[1] == REMINDER { BODY + 4 } else { BODY }..])
++}
++
++pub fn time(entry: &Entry) -> u32 {
++    u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]])
++}
++
++/// Номери повідомлень у списку, від найновішого.
++pub fn newest_first(list: &List) -> impl Iterator<Item = usize> + '_ {
++    (1..=ENTRIES as u8).filter_map(|place| list.iter().position(|entry| entry[0] == place))
++}
++
++/// Усе від того самого, хто написав повідомлення `i`.
++pub fn same<'a>(list: &'a List, i: usize) -> impl Iterator<Item = usize> + 'a {
++    newest_first(list).filter(move |&other| title(&list[other]) == title(&list[i]))
++}
++
++/// Хто написав: найновіше повідомлення кожного і скільки їх, від найновішого. Повертає кількість людей.
++pub fn people(list: &List, out: &mut [(u8, u8); ENTRIES]) -> usize {
++    let mut n = 0;
++    for i in newest_first(list) {
++        if same(list, i).next() == Some(i) {
++            out[n] = (i as u8, same(list, i).count() as u8);
++            n += 1;
++        }
++    }
++    n
++}
++
++/// Перша літера чи цифра імені, велика, з нулем у кінці.
++pub fn initial(name: &[u8]) -> [u8; 5] {
++    let name = match core::str::from_utf8(name) {
++        Ok(name) => name,
++        Err(e) => core::str::from_utf8(&name[..e.valid_up_to()]).unwrap_or(""),
++    };
++    let letter = |c: &char| c.is_ascii_alphanumeric() || ('\u{C0}'..'\u{530}').contains(c);
++    let big = match name.chars().find(letter).unwrap_or('#') {
++        c @ 'а'..='я' => char::from_u32(c as u32 - 0x20).unwrap_or(c),
++        c @ 'ѐ'..='џ' => char::from_u32(c as u32 - 0x50).unwrap_or(c),
++        'ґ' => 'Ґ',
++        c => c.to_ascii_uppercase(),
++    };
++    let mut out = [0; 5];
++    big.encode_utf8(&mut out);
++    out
++}
++
++/// Частина екрана, де гортаються повідомлення: над нею ім'я, під нею кнопка.
++pub const VIEW: (i32, i32) = (104, 376);
++const SEEN: i32 = VIEW.1 - VIEW.0;
++/// відстань між повідомленнями і між частинами одного
++const NEXT: i32 = 10;
++const SAME: i32 = 4;
++/// скільки видно від попередньої смуги: край без тексту
++const PEEK: i32 = 12;
++
++/// Довге повідомлення ділиться на смуги, не більше ніж по стільки рядків.
++pub const LINES: usize = 5;
++/// Решта рядків не показується: це вже не повідомлення, а стовпчик символів.
++pub const MOST_LINES: usize = 4 * LINES;
++pub const PARTS: usize = 4 * ENTRIES;
++
++/// Частина повідомлення, яка займає окрему смугу.
++#[derive(Debug, PartialEq, Clone, Copy, Default)]
++pub struct Part {
++    pub message: u8,
++    pub first: u8,
++    pub lines: u8,
++}
++
++/// Ділить повідомлення з `lines` рядків майже порівну: шість — це три й три, а не п'ять і один.
++pub fn parts(message: u8, lines: usize) -> impl Iterator<Item = Part> {
++    let n = lines.div_ceil(LINES).max(1);
++    (0..n).map(move |i| {
++        let (from, to) = ((i * lines).div_ceil(n), ((i + 1) * lines).div_ceil(n));
++        Part { message, first: from as u8, lines: (to - from) as u8 }
++    })
++}
++
++/// Рядки `part` із тексту, розбитого `wrap`.
++pub fn lines_of(text: &[u8], part: Part) -> &[u8] {
++    let after = |lines: u8| match lines {
++        0 => 0,
++        n => text.iter().enumerate().filter(|(_, b)| **b == b'\n').nth(n as usize - 1).map_or(text.len() + 1, |(i, _)| i + 1),
++    };
++    let from = after(part.first).min(text.len());
++    &text[from..(after(part.first + part.lines) - 1).clamp(from, text.len())]
++}
++
++/// Розмова: де лежать смуги від початку сторінки і на чому вона зупиняється.
++#[derive(Debug, Clone, Copy)]
++pub struct Talk {
++    pub bubbles: [(i32, i32); PARTS],
++    pub count: usize,
++    pub stops: [i32; PARTS],
++    pub stop_count: usize,
++    /// на якій зупинці сторінка відкривається
++    pub open: usize,
++}
++
++impl Talk {
++    /// `tall`: частини від найстарішого повідомлення і висоти їхніх смуг; кожна смуга нижча за екран.
++    pub fn new(tall: &[(Part, i32)]) -> Self {
++        let count = tall.len().min(PARTS);
++        let mut talk = Talk { bubbles: [(0, 0); PARTS], count, stops: [0; PARTS], stop_count: 1, open: 0 };
++        let gap = |k: usize| if k == 0 { 0 } else if tall[k].0.first > 0 { SAME } else { NEXT };
++        let all: i32 = (0..count).map(|k| gap(k) + tall[k].1).sum();
++        // коротка розмова стоїть посередині
++        let mut y = ((SEEN - all) / 2).max(0);
++        for k in 0..count {
++            y += gap(k);
++            talk.bubbles[k] = (y, y + tall[k].1);
++            y += tall[k].1;
++        }
++        // найновіше читають від початку
++        let newest = (0..count).rev().find(|&k| tall[k].0.first == 0).unwrap_or(0);
++        for k in 1..count {
++            if all - talk.stops[talk.stop_count - 1] <= SEEN {
++                break; // далі лише порожнє місце
++            }
++            talk.stops[talk.stop_count] = talk.bubbles[k].0 - gap(k) - PEEK;
++            if k <= newest {
++                talk.open = talk.stop_count;
++            }
++            talk.stop_count += 1;
++        }
++        talk
++    }
++
++    /// Найближча до `y` зупинка.
++    pub fn nearest(&self, y: i32) -> usize {
++        (0..self.stop_count).min_by_key(|&i| (self.stops[i] - y).abs()).unwrap_or(0)
++    }
++
++    /// Висота сторінки: з останньої зупинки видно її низ.
++    pub fn tall(&self) -> i32 {
++        self.stops[self.stop_count - 1] + SEEN
++    }
++
++    /// Чи смугу `k` видно хоч трохи і чи видно цілком, коли сторінку прокручено на `y`.
++    pub fn seen(&self, k: usize, y: i32) -> (bool, bool) {
++        let (top, bottom) = self.bubbles[k];
++        (bottom > y && top < y + SEEN, top >= y && bottom <= y + SEEN)
++    }
++}
++
++/// Символи тексту до першого обірваного: стокова прошивка ріже повідомлення за байтами.
++pub fn chars(text: &[u8]) -> core::str::Chars<'_> {
++    match core::str::from_utf8(text) {
++        Ok(text) => text,
++        Err(e) => core::str::from_utf8(&text[..e.valid_up_to()]).unwrap_or(""),
++    }
++    .chars()
++}
++
++/// Розбиває текст на рядки завширшки `w`, не більше ніж `lines`; якщо вміщується не весь, то в кінці три крапки.
++/// Сам LVGL лишає пробіл на початку нового рядка і може розірвати «19:10». Повертає довжину.
++pub fn wrap(text: &[u8], w: i32, lines: usize, wide: impl Fn(char) -> i32, out: &mut [u8]) -> usize {
++    const MORE: char = '…';
++    let room = out.len() - MORE.len_utf8();
++    let (mut n, mut line, mut x, mut word) = (0, 1, 0, 0);
++    let mut cut = 0; // скільки лишити, щоб в останній рядок стали й крапки
++    let mut space = None; // останній пробіл рядка
++    for c in chars(text) {
++        let c = if c < ' ' && (c != '\n' || lines == 1) { ' ' } else { c };
++        let step = if c == '\n' { 0 } else { wide(c) };
++        if c == '\n' || (x + step > w && c != ' ') {
++            // слово, яке не вмістилося, переходить на новий рядок цілком, якщо воно не довше за рядок
++            (line, x) = (line + 1, if c != '\n' && word < x { word } else { 0 });
++            word = x;
++            let at = space.take();
++            if c != '\n' && line <= lines {
++                // довге слово ламається посередині
++                let i = at.unwrap_or(n);
++                n += usize::from(at.is_none());
++                out[i] = b'\n';
++            }
++        }
++        if line > lines || n + c.len_utf8() >= room {
++            n = cut;
++            while n > 0 && out[n - 1] == b' ' {
++                n -= 1;
++            }
++            return n + MORE.encode_utf8(&mut out[n..]).len();
++        }
++        if c == ' ' {
++            space = Some(n);
++        }
++        n += c.encode_utf8(&mut out[n..]).len();
++        x += step;
++        word = if c == ' ' { 0 } else { word + step };
++        if line < lines || x + wide(MORE) <= w {
++            cut = n;
++        }
++    }
++    n
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const WHITE: u16 = 0xFFFF;
++
++    fn width(pixels: &[u16], y: usize) -> usize {
++        pixels[y * SIDE..][..SIDE].iter().filter(|&&p| p == WHITE).count()
++    }
++
++    #[test]
++    fn a_band_follows_the_dial() {
++        let mut pixels = vec![0; SIDE * SIDE];
++        band(&mut pixels, 133, 333, 30, WHITE, ALL);
++        assert_eq!((width(&pixels, 132), width(&pixels, 333)), (0, 0));
++        assert!((444..=446).contains(&width(&pixels, 233)), "{}", width(&pixels, 233));
++        // боки йдуть колом радіуса 223
++        for y in [180, 200, 290] {
++            let chord = 2 * room(y as i32, y as i32) as usize;
++            assert!(width(&pixels, y).abs_diff(chord) <= 3, "{y}: {} {chord}", width(&pixels, y));
++        }
++        // а кути закруглені
++        assert!(width(&pixels, 134) + 20 < width(&pixels, 160));
++        // обидва боки однакові
++        for row in pixels.chunks(SIDE) {
++            assert!(row.iter().eq(row.iter().rev()));
++        }
++    }
++
++    #[test]
++    fn bands_off_the_screen() {
++        let mut pixels = vec![0; SIDE * SIDE];
++        for (y0, y1) in [(-100, 20), (-90, -10), (440, 560), (470, 500), (-50, 600), (10, 10), (20, 21)] {
++            band(&mut pixels, y0, y1, 30, WHITE, ALL);
++        }
++        assert_eq!(width(&pixels, 2), 0, "над колом нічого");
++    }
++
++    #[test]
++    fn the_drum_keeps_its_gaps() {
++        for shift in 0..=UNIT {
++            for i in -2..2 {
++                let (a, b) = (place(i * UNIT - shift), place((i + 1) * UNIT - shift));
++                let gap = (b.y - b.half) - (a.y + a.half);
++                assert!((GAP - 1..=GAP + 2).contains(&gap), "{i} {shift}: {gap}");
++            }
++        }
++        assert_eq!(place(0), Place { y: 233, half: LARGE, near: UNIT });
++    }
++
++    fn entry(place: u8, name: &str, words: &str) -> Entry {
++        let mut e = [0; ENTRY];
++        e[0] = place;
++        e[TITLE..][..name.len()].copy_from_slice(name.as_bytes());
++        e[BODY..][..words.len()].copy_from_slice(words.as_bytes());
++        e
++    }
++
++    #[test]
++    fn who_wrote() {
++        let mut list = [[0; ENTRY]; ENTRIES];
++        for (i, (place, name)) in [(3, "Олена"), (1, "Робота"), (4, "Банк"), (2, "Олена")].into_iter().enumerate() {
++            list[i] = entry(place, name, "текст");
++        }
++        let mut out = [(0, 0); ENTRIES];
++        assert_eq!(people(&list, &mut out), 3);
++        assert_eq!(out[..3], [(1, 1), (3, 2), (2, 1)]);
++        assert_eq!(same(&list, 0).collect::<Vec<_>>(), [3, 0]);
++        assert_eq!((title(&list[0]), body(&list[0])), ("Олена".as_bytes(), "текст".as_bytes()));
++        list[2][1] = REMINDER;
++        list[2][BODY..][..10].copy_from_slice(b"\x01\x02\x03\x04water\0");
++        assert_eq!(body(&list[2]), b"water");
++    }
++
++    #[test]
++    fn initials() {
++        let first = |name: &str| {
++            let out = initial(name.as_bytes());
++            String::from_utf8(out[..out.iter().position(|&b| b == 0).unwrap()].to_vec()).unwrap()
++        };
++        assert_eq!(["Олена", "їжак", "🏠 дім", "bank", "🎄", "", "ґанок", "+380"].map(first), ["О", "Ї", "Д", "B", "#", "#", "Ґ", "3"]);
++    }
++
++    fn short(text: &str, w: i32, lines: usize) -> String {
++        let mut out = [0; 64];
++        let n = wrap(text.as_bytes(), w, lines, |_| 1, &mut out);
++        String::from_utf8(out[..n].to_vec()).unwrap()
++    }
++
++    #[test]
++    fn long_text_ends_with_dots() {
++        assert_eq!(short("Бригада", 7, 1), "Бригада");
++        assert_eq!(short("Бригада вихідного дня", 10, 1), "Бригада в…");
++        assert_eq!(short("Бригада вихідного", 9, 1), "Бригада…");
++        assert_eq!(short("один два\nтри", 20, 1), "один два три");
++        assert_eq!(short("один два три", 8, 2), "один два\nтри");
++        assert_eq!(short("буде о 19:10, сім", 13, 9), "буде о 19:10,\nсім");
++        assert_eq!(short("о 19:10", 5, 9), "о\n19:10");
++        assert_eq!(short("один два три чотири", 8, 2), "один два\nтри чот…");
++        assert_eq!(short("один\nдва\nтри", 8, 2), "один\nдва…");
++        // слово, довше за рядок, ламається, а текст довший за пам'ять обривається
++        assert_eq!(short("aaaaaaaaaaaaaaa", 5, 2), "aaaaa\naaaa…");
++        assert_eq!(short("ну aaaaaaaa", 5, 9), "ну\naaaaa\naaa");
++        assert!(short(&"слово ".repeat(40), 30, 20).ends_with('…'));
++        // обірваний посередині символ не показуємо
++        let mut out = [0; 64];
++        let n = wrap(&"так".as_bytes()[..5], 9, 1, |_| 1, &mut out);
++        assert_eq!(&out[..n], "та".as_bytes());
++    }
++
++    #[test]
++    fn a_band_is_cut_by_what_is_seen() {
++        let mut pixels = vec![0; SIDE * SIDE];
++        band(&mut pixels, 60, 200, 30, WHITE, VIEW);
++        assert_eq!(width(&pixels, 103), 0);
++        assert!(width(&pixels, 104) > 350 && width(&pixels, 190) > 350);
++    }
++
++    #[test]
++    fn the_tick_is_inside_its_circle() {
++        let mut pixels = vec![0; SIDE * SIDE];
++        tick(&mut pixels, 233, 200, 60, 0x001F, WHITE);
++        let at = |x: usize, y: usize| pixels[y * SIDE + x];
++        assert_eq!((at(233, 139), at(233, 141), at(172, 200), at(175, 200)), (0, 0x001F, 0, 0x001F));
++        assert_eq!((at(226, 219), at(210, 202), at(258, 184)), (WHITE, WHITE, WHITE));
++        let ink = pixels.iter().filter(|&&p| p == WHITE).count();
++        assert!((400..900).contains(&ink), "{ink}");
++    }
++
++    #[test]
++    fn long_messages_are_parted() {
++        let split = |lines: usize| parts(0, lines).map(|p| p.lines).collect::<Vec<_>>();
++        assert_eq!([1, 5, 6, 7, 9, 11].map(split), [vec![1], vec![5], vec![3, 3], vec![4, 3], vec![5, 4], vec![4, 4, 3]]);
++        let text = "раз\nдва\nтри\nчотири\nп'ять\nшість".as_bytes();
++        let got: Vec<_> = parts(0, 6).map(|p| core::str::from_utf8(lines_of(text, p)).unwrap()).collect();
++        assert_eq!(got, ["раз\nдва\nтри", "чотири\nп'ять\nшість"]);
++        assert_eq!(lines_of(b"one", Part { message: 0, first: 0, lines: 1 }), b"one");
++        assert_eq!(lines_of(b"", Part { message: 0, first: 0, lines: 1 }), b"");
++    }
++
++    #[test]
++    fn a_talk_stops_at_whole_messages() {
++        let page = |messages: &[&[i32]]| {
++            let mut all = vec![];
++            for (i, message) in messages.iter().enumerate() {
++                for (first, &tall) in message.iter().enumerate() {
++                    all.push((Part { message: i as u8, first: first as u8, lines: 1 }, tall));
++                }
++            }
++            Talk::new(&all)
++        };
++        let stops = |talk: &Talk| talk.stops[..talk.stop_count].to_vec();
++        let one = page(&[&[74]]);
++        assert_eq!((one.bubbles[0], stops(&one), one.tall()), ((99, 173), vec![0], SEEN));
++        assert_eq!(stops(&page(&[&[74], &[74], &[74]])), [0]);
++        // найновіші два видно цілком, від першого лише край
++        let three = page(&[&[74], &[156], &[74]]);
++        assert_eq!((stops(&three), three.open, three.tall()), (vec![0, 62], 1, 62 + SEEN));
++        assert_eq!([0, 1, 2].map(|k| three.seen(k, 62)), [(true, false), (true, true), (true, true)]);
++        assert_eq!((three.nearest(20), three.nearest(50)), (0, 1));
++        // довге відкривається на першій частині, далі друга
++        let long = page(&[&[74], &[237, 196]]);
++        assert_eq!((stops(&long), long.open), (vec![0, 62, 309], 1));
++        // з кожної зупинки хоч одна смуга видна цілком
++        for n in 1..=ENTRIES {
++            let talk = page(&vec![&[237, 237, 237, 237][..]; n]);
++            assert!(stops(&talk).is_sorted());
++            for y in stops(&talk) {
++                assert!((0..talk.count).any(|k| talk.seen(k, y).1));
++            }
++        }
++    }
++}
 diff --git a/fw/wp2-core/src/emoji.rs b/fw/wp2-core/src/emoji.rs
 index 187a609..1c773f2 100644
 --- a/fw/wp2-core/src/emoji.rs
@@ -488,6 +1131,287 @@ index 187a609..1c773f2 100644
 +        println!("{n} emoji");
      }
  }
+diff --git a/fw/wp2-core/src/hidden.rs b/fw/wp2-core/src/hidden.rs
+index f55e1b6..ce1cd11 100644
+--- a/fw/wp2-core/src/hidden.rs
++++ b/fw/wp2-core/src/hidden.rs
+@@ -43,24 +43,21 @@ pub fn with(mask: u64, bit: u8, hide: bool) -> u64 {
+     }
+ }
+ 
+-/// "None", "1 app", "12 apps": the Settings row's subtitle, NUL-terminated (n <= MOST)
+-pub const fn count_text(n: usize) -> [u8; 8] {
++/// "Немає", "1", "12": the Settings row's subtitle, NUL-terminated (n <= MOST)
++pub const fn count_text(n: usize) -> [u8; 12] {
++    let mut t = [0; 12];
+     if n == 0 {
+-        return *b"None\0\0\0\0";
+-    }
+-    let mut t = [0; 8];
+-    let mut at = 0;
+-    if n >= 10 {
++        let none = "Немає".as_bytes();
++        let mut i = 0;
++        while i < none.len() {
++            t[i] = none[i];
++            i += 1;
++        }
++    } else if n >= 10 {
+         t[0] = b'0' + (n / 10) as u8;
+-        at = 1;
+-    }
+-    t[at] = b'0' + (n % 10) as u8;
+-    let word = b" apps";
+-    let len = if n == 1 { 4 } else { 5 };
+-    let mut i = 0;
+-    while i < len {
+-        t[at + 1 + i] = word[i];
+-        i += 1;
++        t[1] = b'0' + (n % 10) as u8;
++    } else {
++        t[0] = b'0' + n as u8;
+     }
+     t
+ }
+@@ -121,6 +118,6 @@ mod tests {
+     #[test]
+     fn counts() {
+         let text = |n| { let t = count_text(n); String::from_utf8(t[..t.iter().position(|&b| b == 0).unwrap()].to_vec()).unwrap() };
+-        assert_eq!([0, 1, 2, 9, 10, MOST].map(text), ["None", "1 app", "2 apps", "9 apps", "10 apps", "48 apps"]);
++        assert_eq!([0, 1, 2, 9, 10, MOST].map(text), ["Немає", "1", "2", "9", "10", "48"]);
+     }
+ }
+diff --git a/fw/wp2-core/src/layout.rs b/fw/wp2-core/src/layout.rs
+index d963ea9..a2f784a 100644
+--- a/fw/wp2-core/src/layout.rs
++++ b/fw/wp2-core/src/layout.rs
+@@ -218,7 +218,7 @@ pub const WIDGET_TITLE: usize = 24;
+ pub const DOUBLE_PATH: &[u8] = b"/NAND:/wp2apps/dbl.cfg\0";
+ // stub 36: DOUBLE_ACTION + i in place of the slot: what the double press does itself (key.rs), by its shown name
+ pub const DOUBLE_ACTION: u8 = 0x80;
+-pub const DOUBLE_ACTIONS: [&[u8]; 4] = [b"Flashlight", b"Play / Pause", b"Do not disturb", b"Find my phone"];
++pub const DOUBLE_ACTIONS: [&[u8]; 4] = ["Ліхтарик".as_bytes(), "Пуск / пауза".as_bytes(), "Не турбувати".as_bytes(), "Де телефон?".as_bytes()];
+ 
+ // stub 50: the settings of Ember's Activity, one byte of the bits below, no file = 0: the rings in the Apple Watch's
+ // colors. Written by their screen (fw/wp2-stub/src/activity_menu.rs), read with the accent (accent.rs `load`)
+diff --git a/fw/wp2-core/src/lib.rs b/fw/wp2-core/src/lib.rs
+index 2ad0119..348ca75 100644
+--- a/fw/wp2-core/src/lib.rs
++++ b/fw/wp2-core/src/lib.rs
+@@ -1,10 +1,12 @@
+ #![cfg_attr(not(test), no_std)]
+ 
++pub mod air_alert;
+ pub mod aes;
+ pub mod accent;
+ pub mod alarm;
+ pub mod cards;
+ pub mod chan;
++pub mod dial;
+ pub mod dashes;
+ pub mod dots;
+ pub mod emoji;
+diff --git a/fw/wp2-loader/src/main.rs b/fw/wp2-loader/src/main.rs
+index 716d45b..d58f720 100644
+--- a/fw/wp2-loader/src/main.rs
++++ b/fw/wp2-loader/src/main.rs
+@@ -586,14 +586,14 @@ mod view {
+         let mut n = 0;
+         #[cfg(not(feature = "wp3"))]
+         let hide = if m.hidden {
+-            r(Glyph::Show, b"Show", b"Back to the app list", false, ASK_SHOW)
++            r(Glyph::Show, "Показувати".as_bytes(), "Знову у списку".as_bytes(), false, ASK_SHOW)
+         } else {
+-            r(Glyph::Hide, b"Hide", b"Settings > Hidden apps", false, ASK_HIDE)
++            r(Glyph::Hide, "Сховати".as_bytes(), "Зникне зі списку".as_bytes(), false, ASK_HIDE)
+         };
+         #[cfg(not(feature = "wp3"))]
+         if entry.stock_row().is_some() {
+             b[0] = hide;
+-            b[1] = r(Glyph::None, b"Cancel", b"", false, ASK_CLOSE);
++            b[1] = r(Glyph::None, "Скасувати".as_bytes(), b"", false, ASK_CLOSE);
+             return menu::lv::confirm(m.scr, row, &entry, &b[..2], sheet_cb);
+         }
+         if cards_here() {
+@@ -601,18 +601,18 @@ mod view {
+             let (f, c) = (fmt(crate::plat::HEAP_MODEL), stored(crate::plat::HEAP_MODEL));
+             if entry.features & F_WIDGET != 0 {
+                 let on = has_widget(f, &c, entry.slot);
+-                b[n] = r(Glyph::Widget, b"Widget", if on { b"On the cards" } else { b"Add to the cards" }, on, ASK_WIDGET);
++                b[n] = r(Glyph::Widget, "Віджет".as_bytes(), if on { "Серед карток".as_bytes() } else { "Додати до карток".as_bytes() }, on, ASK_WIDGET);
+                 n += 1;
+             }
+             if entry.features & F_PAGE != 0 {
+                 let on = has_page(f, &c, entry.slot);
+-                b[n] = r(Glyph::Page, b"Page", if on { b"Next to the face" } else { b"Add next to the face" }, on, ASK_PAGE);
++                b[n] = r(Glyph::Page, "Сторінка".as_bytes(), if on { "Біля циферблата".as_bytes() } else { "Поставити поруч".as_bytes() }, on, ASK_PAGE);
+                 n += 1;
+             }
+         }
+         #[cfg(not(feature = "wp3"))] if entry.features & F_FACE != 0 {
+             let on = face_slot() == Some(entry.slot);
+-            b[n] = r(Glyph::Face, b"Watch face", if on { b"Is the watch face" } else { b"Use as the watch face" }, on, ASK_FACE);
++            b[n] = r(Glyph::Face, "Циферблат".as_bytes(), if on { "Зараз на екрані".as_bytes() } else { "Поставити на екран".as_bytes() }, on, ASK_FACE);
+             n += 1;
+         }
+         // only over the stock list (or from Settings): a firmware whose list has no app rows has nothing to hide them from
+@@ -621,8 +621,8 @@ mod view {
+             b[n] = hide;
+             n += 1;
+         }
+-        b[n] = r(Glyph::Delete, b"Delete", b"The app and its data", false, ASK_DELETE);
+-        b[n + 1] = r(Glyph::None, b"Cancel", b"", false, ASK_CLOSE);
++        b[n] = r(Glyph::Delete, "Видалити".as_bytes(), "Разом із даними".as_bytes(), false, ASK_DELETE);
++        b[n + 1] = r(Glyph::None, "Скасувати".as_bytes(), b"", false, ASK_CLOSE);
+         menu::lv::confirm(m.scr, row, &entry, &b[..n + 2], sheet_cb);
+     }
+ 
+diff --git a/fw/wp2-loader/src/menu.rs b/fw/wp2-loader/src/menu.rs
+index 24148cc..4c315f8 100644
+--- a/fw/wp2-loader/src/menu.rs
++++ b/fw/wp2-loader/src/menu.rs
+@@ -190,10 +190,11 @@ pub fn initial(e: &Entry) -> Text {
+ pub fn error_text(code: i32) -> Text {
+     if code == CRASHED {
+         let mut t = [0; 50];
+-        t[..7].copy_from_slice(b"Crashed");
++        let text = "Збій".as_bytes();
++        t[..text.len()].copy_from_slice(text);
+         return t;
+     }
+-    num(b"Error ", code < 0, code.unsigned_abs())
++    num("Помилка ".as_bytes(), code < 0, code.unsigned_abs())
+ }
+ 
+ // VER_W holds "v99". A store app's 0.1.0 is 1000 in the header: the name takes that room instead.
+@@ -294,7 +295,7 @@ pub fn size_text(bytes: u32) -> Text {
+     let mut t = num(b"", false, (tenths / 10) as u32);
+     let n = t.iter().position(|&b| b == 0).unwrap_or(0);
+     t[n..n + 2].copy_from_slice(&[b'.', b'0' + (tenths % 10) as u8]);
+-    t[n + 2..n + 6].copy_from_slice(b" KiB");
++    t[n + 2..n + 7].copy_from_slice(" КБ".as_bytes());
+     t
+ }
+ 
+@@ -586,9 +587,9 @@ pub mod lv {
+         style(cont, LV_STYLE_TEXT_FONT, font, 0);
+         style(cont, LV_STYLE_TEXT_COLOR, WHITE, 0);
+         let title = label(cont, 0, TITLE_Y, 466, lh, &text(match (pick, hidden) {
+-            (Some(_), _) => b"Double press",
+-            (_, true) => b"Hidden apps",
+-            _ => b"Apps",
++            (Some(_), _) => "Подвійне натискання".as_bytes(),
++            (_, true) => "Приховане".as_bytes(),
++            _ => "Застосунки".as_bytes(),
+         }));
+         style(title, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
+         // the user's accent (docs/accent-color.md, "Setting"); the red Delete button stays red: it means danger
+@@ -601,7 +602,7 @@ pub mod lv {
+             style(row, LV_STYLE_RADIUS, RADIUS as u32, 0);
+             style(row, LV_STYLE_BG_COLOR, ROW_PRESSED, STATE_PRESSED);
+             stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, Cb, u32, usize) -> *mut c_void)(row, click, CLICKED, PICK_OFF);
+-            let l = label(row, TEXT_X, ty, NAME_W, lh, &text(b"Off"));
++            let l = label(row, TEXT_X, ty, NAME_W, lh, &text("Вимк.".as_bytes()));
+             if cur.is_none() {
+                 style(l, LV_STYLE_TEXT_COLOR, accent, 0);
+             }
+@@ -663,7 +664,7 @@ pub mod lv {
+         }
+         if rows == 0 {
+             label(cont, COL_X + TEXT_X, TOP + PITCH * off + ty, NAME_W + 8 + VER_W, lh,
+-                  &text(if hidden { b"No hidden apps" } else { b"No apps" }));
++                  &text(if hidden { "Нічого не приховано".as_bytes() } else { "Немає застосунків".as_bytes() }));
+         }
+         u.cont = cont;
+         u.bar = scroll_bar(scr, cont);
+@@ -704,7 +705,7 @@ pub mod lv {
+         stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(icon, FLAG_CLICKABLE);
+         let t = label(c, COL_X, SHEET_NAME_Y, COL_W, lh, &name_text(entry));
+         style(t, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
+-        let t = label(c, COL_X, SHEET_SIZE_Y, COL_W, sh, &if entry.stock_row().is_some() { text(b"Stock app") } else { size_text(entry.size) });
++        let t = label(c, COL_X, SHEET_SIZE_Y, COL_W, sh, &if entry.stock_row().is_some() { text("Системний".as_bytes()) } else { size_text(entry.size) });
+         style(t, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
+         style(t, LV_STYLE_TEXT_FONT, small, 0);
+         style(t, LV_STYLE_TEXT_COLOR, GREY, 0);
+diff --git a/fw/wp2-loader/src/vibration.rs b/fw/wp2-loader/src/vibration.rs
+index 2d8333b..fe267eb 100644
+--- a/fw/wp2-loader/src/vibration.rs
++++ b/fw/wp2-loader/src/vibration.rs
+@@ -23,7 +23,7 @@ const BIG_PATH: &[u8] = b"/NAND:A/font48M.font\0";
+ // the rows: a field each, the sample
+ const ROWS: usize = FIELDS + 1;
+ const PLAY: usize = ROWS - 1;
+-const TITLES: [&[u8]; ROWS] = [b"Strength", b"Frequency", b"Pattern", b"Pulse", b"Play"];
++const TITLES: [&[u8]; ROWS] = ["Сила".as_bytes(), "Частота".as_bytes(), "Ритм".as_bytes(), "Імпульс".as_bytes(), "Спробувати".as_bytes()];
+ // crown events per step of a roller, as the stock's Haptic (0x100BB858) and volume popup count them
+ const CROWN_STEP: i32 = 6;
+ const ROLLER_TOP: i32 = 122;
+@@ -111,7 +111,7 @@ pub fn build(scr: Obj) {
+     style(c, LV_STYLE_PAD_BOTTOM, SHEET_PAD as u32, 0);
+     style(c, LV_STYLE_TEXT_FONT, big, 0);
+     style(c, LV_STYLE_TEXT_COLOR, WHITE, 0);
+-    let title = label(c, 0, TITLE_Y, 466, lh, &self::line(b"Custom"));
++    let title = label(c, 0, TITLE_Y, 466, lh, &self::line("Власна вібрація".as_bytes()));
+     style(title, LV_STYLE_TEXT_ALIGN, ALIGN_CENTER, 0);
+     style(title, LV_STYLE_TEXT_COLOR, accent(), 0);
+     for (i, name) in TITLES.iter().enumerate() {
+diff --git a/fw/wp2-stub/src/accent.rs b/fw/wp2-stub/src/accent.rs
+index 436d98e..da46352 100644
+--- a/fw/wp2-stub/src/accent.rs
++++ b/fw/wp2-stub/src/accent.rs
+@@ -6,7 +6,7 @@
+ 
+ use core::mem::transmute;
+ use wp2_core::accent::{self, Effective, Face, Saved};
+-use wp2_core::layout::{ACTIVITY_ACCENT, ACTIVITY_PATH, ACTIVITY_SETTINGS};
++use wp2_core::layout::{ACTIVITY_PATH, ACTIVITY_SETTINGS};
+ 
+ use crate::stock::*;
+ 
+@@ -33,7 +33,8 @@ pub fn load() {
+     let mut raw = [0u8; accent::SETTING_BYTES + 1];
+     let n = read_file(accent::SETTING_PATH, &mut raw);
+     let saved = accent::decode_setting(&raw[..n]);
+-    ram.accent_choice = saved.choice;
++    // no choice yet: the stock orange
++    ram.accent_choice = if n == 0 { 1 } else { saved.choice };
+     ram.accent_custom = saved.custom.unwrap_or(0);
+     ram.accent_read = 1;
+     let mut activity = [0u8; 1];
+@@ -65,7 +66,7 @@ pub fn ring(i: usize) -> u16 {
+ }
+ 
+ pub fn rings_in_accent() -> bool {
+-    stub_ram().activity & ACTIVITY_ACCENT != 0
++    true // as the stock draws them
+ }
+ 
+ /// The accent the system draws in now, and the ink on it.
+@@ -73,7 +74,8 @@ pub fn system() -> (u16, u16) {
+     let ram = stub_ram();
+     let face = Face::parse(unsafe { core::slice::from_raw_parts(FACES as *const u8, accent::PARA_SIZE) });
+     let saved = Saved { choice: ram.accent_choice, custom: Some(ram.accent_custom) };
+-    accent::soft(Effective::new(saved, MODEL, face.as_ref()).rgb)
++    let rgb = Effective::new(saved, MODEL, face.as_ref()).rgb;
++    (rgb, accent::ink(rgb))
+ }
+ 
+ fn ours(color: u32) -> u32 {
+@@ -118,13 +120,7 @@ extern "C" fn picture(pixels: *mut u8, size: u32) {
+         let word = |i: usize| unsafe { *node.add(i) };
+         if word(8) == pixels as u32 {
+             let px = unsafe { core::slice::from_raw_parts_mut(pixels, size as usize) };
+-            if let Some(i) = RING_ICONS.iter().position(|&n| n == word(1)).filter(|_| !rings_in_accent()) {
+-                accent::recolor(px, word(6) as usize, accent::RINGS[i % 3]);
+-            } else if let Some(i) = ICONS.iter().position(|&n| n == word(1)).filter(|_| word(6) == 3) {
+-                if i < APPS { accent::paint(px, baked(i)) } else { accent::stencil(px, GLYPH, baked(i)) }
+-            } else if ON.contains(&word(1)) && word(6) == 3 {
+-                accent::tint(px, system().0);
+-            } else {
++            if system().0 != accent::STOCK {
+                 accent::repaint(px, word(6) as usize, system);
+             }
+             break;
 diff --git a/fw/wp2-stub/src/applist.rs b/fw/wp2-stub/src/applist.rs
 index f546e80..4284ce6 100644
 --- a/fw/wp2-stub/src/applist.rs
@@ -514,6 +1438,30 @@ index bf8ac68..71a8e23 100644
  const PAD: i32 = (H - ICON as i32) / 2;
  
  type Obj = *mut u8;
+diff --git a/fw/wp2-stub/src/charge.rs b/fw/wp2-stub/src/charge.rs
+index 54f853c..4681373 100644
+--- a/fw/wp2-stub/src/charge.rs
++++ b/fw/wp2-stub/src/charge.rs
+@@ -130,13 +130,12 @@ fn refresh(o: Obj) {
+         let [a, b] = digits(v);
+         set_text(child(o, i), &[a, b, 0]);
+     }
+-    let ([a, b], [x, y, z]) = (digits(day), WEEKDAYS[usize::from(weekday % 7)]);
+-    set_text(child(o, DAY), &[a, b, b' ', x, y, z, 0][usize::from(day < 10)..]);
+-    let [x, y, z] = MONTHS[usize::from(month.wrapping_sub(1) % 12)];
+-    set_text(child(o, MONTH), &[x, y, z, 0]);
++    let ([a, b], name) = (digits(day), WEEKDAYS[usize::from(weekday % 7)].as_bytes());
++    set_text(child(o, DAY), &[a, b, b' ', name[0], name[1], name[2], name[3], 0][usize::from(day < 10)..]);
++    set_text(child(o, MONTH), MONTHS[usize::from(month.wrapping_sub(1) % 12)].as_bytes());
+ }
+ 
+-const WEEKDAYS: [[u8; 3]; 7] = [*b"Sun", *b"Mon", *b"Tue", *b"Wed", *b"Thu", *b"Fri", *b"Sat"];
+-const MONTHS: [[u8; 3]; 12] = [
+-    *b"Jan", *b"Feb", *b"Mar", *b"Apr", *b"May", *b"Jun", *b"Jul", *b"Aug", *b"Sep", *b"Oct", *b"Nov", *b"Dec",
++const WEEKDAYS: [&str; 7] = ["нд", "пн", "вт", "ср", "чт", "пт", "сб"];
++const MONTHS: [&str; 12] = [
++    "січ\0", "лют\0", "бер\0", "кві\0", "тра\0", "чер\0", "лип\0", "сер\0", "вер\0", "жов\0", "лис\0", "гру\0",
+ ];
 diff --git a/fw/wp2-stub/src/emoji.rs b/fw/wp2-stub/src/emoji.rs
 index d69ee40..6791213 100644
 --- a/fw/wp2-stub/src/emoji.rs
@@ -598,11 +1546,90 @@ index d69ee40..6791213 100644
 +#[used]
 +static KEEP: (extern "C" fn(usize) -> *mut u8, extern "C" fn(*mut u8), extern "C" fn(*const u8, *mut u32) -> u32) =
 +    (wp2_emoji_index, wp2_emoji_index_free, wp2_txt_next);
+diff --git a/fw/wp2-stub/src/font.rs b/fw/wp2-stub/src/font.rs
+index 6b4ae77..e77fb1c 100644
+--- a/fw/wp2-stub/src/font.rs
++++ b/fw/wp2-stub/src/font.rs
+@@ -48,20 +48,30 @@ struct Map {
+     start: u32,
+     last: u16,
+     first: u16,
+-    lists: [u32; 2],
++    lists: [*const u16; 2],
+     len: u16,
+     kind: u16,
+ }
+ const TINY: u16 = 2;
++const SPARSE_TINY: u16 = 3;
+ 
++unsafe impl Sync for Map {}
+ unsafe impl Sync for Font {}
+ unsafe impl Sync for Fmt {}
+ 
+ const fn map(start: u32, count: u16, first: u16) -> Map {
+-    Map { start, last: count - 1, first, lists: [0; 2], len: 0, kind: TINY }
++    Map { start, last: count - 1, first, lists: [null(); 2], len: 0, kind: TINY }
+ }
+ /// scripts/font-bake CODES: ASCII
+-static TEXT_MAPS: [Map; 1] = [map(0x20, 95, 1)];
++// the letters of our texts only: glyph 1 + i is TEXT_CODES[i] (src/panel_fonts.py)
++static TEXT_MAPS: [Map; 1] = [Map {
++    start: 0x20,
++    last: TEXT_CODES[TEXT_CODES.len() - 1] + 1, // the length of the range here: the codes are offsets from `start`
++    first: 1,
++    lists: [TEXT_CODES.as_ptr(), null()],
++    len: TEXT_CODES.len() as u16,
++    kind: SPARSE_TINY,
++}];
+ static ICON_MAPS: [Map; 1] = [map(0xE000, 8, 1)];
+ static SMALL_MAPS: [Map; 1] = [map(0xE100, 11, 1)];
+ static BIG_MAPS: [Map; 1] = [map(0xE200, 4, 1)];
+diff --git a/fw/wp2-stub/src/lib.rs b/fw/wp2-stub/src/lib.rs
+index 5924647..e724171 100644
+--- a/fw/wp2-stub/src/lib.rs
++++ b/fw/wp2-stub/src/lib.rs
+@@ -155,7 +155,7 @@ pub struct StubHeader {
+     pub motor: Option<extern "C" fn(u32, u32, u32, u32, u32) -> i32>,
+     /// ... and "Custom" in the stock's Haptic, where the firmware has "Weak": the roller's rows, its row at the start, a
+     /// turn, the check button
+-    pub haptic_rows: Option<&'static [u8; 21]>,
++    pub haptic_rows: Option<&'static [u8; vibration::FORMAT_SIZE]>,
+     pub haptic_get: Option<extern "C" fn() -> u32>,
+     pub haptic_preview: Option<extern "C" fn(u32)>,
+     pub haptic_pick: Option<extern "C" fn(u32)>,
+diff --git a/fw/wp2-stub/src/music.rs b/fw/wp2-stub/src/music.rs
+index dff308a..d13b510 100644
+--- a/fw/wp2-stub/src/music.rs
++++ b/fw/wp2-stub/src/music.rs
+@@ -300,9 +300,9 @@ pub fn refresh(s: &mut State) {
+         hide(empty, now == Shown::Player);
+         hide(player, now != Shown::Player);
+         let (title, body): (&[u8], &[u8]) = if now == Shown::NoMedia {
+-            (b"Nothing playing\0", b"Play something on\nyour phone and\ncontrol it here.\0")
++            ("Нічого не грає\0".as_bytes(), "Увімкніть музику\nна телефоні\0".as_bytes())
+         } else {
+-            (b"No phone\0", b"Connect your phone\nto control its music.\0")
++            ("Немає телефона\0".as_bytes(), "Підключіть його, щоб\nкерувати музикою\0".as_bytes())
+         };
+         set_text(child(empty, 1), title);
+         if s.look.empty.2.is_some() {
+@@ -355,9 +355,8 @@ fn colors(s: &mut State) {
+     }
+     s.accent = Some(now);
+     let (on, ink) = (u32::from(now.0), u32::from(now.1));
+-    // figOS's primaryContainer is close to the ink on the accent
+-    for (o, bg, fg) in [(child(child(s.root, EMPTY), 0), ink, on), (button_of(s, PLAY - 1), ink, on),
+-                        (button_of(s, PLAY), on, ink), (button_of(s, PLAY + 1), ink, on)] {
++    for (o, bg, fg) in [(child(child(s.root, EMPTY), 0), SURFACE_HIGH, on), (button_of(s, PLAY - 1), SURFACE_HIGH, on),
++                        (button_of(s, PLAY), on, ink), (button_of(s, PLAY + 1), SURFACE_HIGH, on)] {
+         style(o, LV_STYLE_BG_COLOR, bg, 0);
+         style(o, LV_STYLE_TEXT_COLOR, fg, 0);
+     }
 diff --git a/fw/wp2-stub/src/nand2.rs b/fw/wp2-stub/src/nand2.rs
-index 169e75e..2412d8a 100644
+index 169e75e..347154b 100644
 --- a/fw/wp2-stub/src/nand2.rs
 +++ b/fw/wp2-stub/src/nand2.rs
-@@ -119,24 +119,25 @@ pub fn boot() {
+@@ -119,24 +119,27 @@ pub fn boot() {
          if app_names(&mut names) > 0 {
              s = State::Pending;
          } else {
@@ -616,16 +1643,20 @@ index 169e75e..2412d8a 100644
      stub_ram().volume = s as u8;
  }
  
- // Ember's and Cinder's res_e carry the App Loader (firmware.toml `res_e`); one from the store with the same version or newer stays
+-// Ember's and Cinder's res_e carry the App Loader (firmware.toml `res_e`); one from the store with the same version or newer stays
++// the App Loader that came with the firmware; a newer one from the store stays, one of the same version gives way to ours,
++// whose texts are in Ukrainian
  // (WP2_LOADER_VERSION, scripts/build-fw)
 -const BUNDLED: &[u8] = b"/NAND:E/L.pkg\0";
 -
 -fn install_loader() {
 -    let new = loader_version(BUNDLED);
 +fn install_loader(bundled: &[u8]) {
-+    let new = loader_version(bundled);
++    let new = loader_build(bundled);
      let (pkg, tmp) = (slot_path(LOADER_SLOT, false), slot_path(LOADER_SLOT, true));
-     if new.is_none() || loader_version(&pkg) >= new {
+-    if new.is_none() || loader_version(&pkg) >= new {
++    let old = loader_build(&pkg);
++    if new.is_none() || old == new || old.map(|o| o.0) > new.map(|n| n.0) {
          return;
      }
      fs::mkdir(DIR);
@@ -634,3 +1665,272 @@ index 169e75e..2412d8a 100644
          fs::unlink(&pkg);
          fs::rename(&tmp, &pkg);
      } else {
+@@ -144,7 +147,8 @@ fn install_loader() {
+     }
+ }
+ 
+-fn loader_version(path: &[u8]) -> Option<u32> {
++/// its version and the checksum of its code
++fn loader_build(path: &[u8]) -> Option<(u32, u32)> {
+     let mut file: File = [0; 0x2C];
+     let mut head = [0u8; HEADER_SIZE];
+     if fs::open(&mut file, path, fs::READ) < 0 {
+@@ -152,7 +156,7 @@ fn loader_version(path: &[u8]) -> Option<u32> {
+     }
+     let ok = fs::read_exact(&mut file, &mut head);
+     fs::close(&mut file);
+-    parse_header(&head).ok().filter(|_| ok).map(|h| h.version)
++    parse_header(&head).ok().filter(|_| ok).map(|h| (h.version, h.body_crc))
+ }
+ 
+ const NAME: usize = 24;
+diff --git a/fw/wp2-stub/src/settings.rs b/fw/wp2-stub/src/settings.rs
+index 1711fa6..87e6d82 100644
+--- a/fw/wp2-stub/src/settings.rs
++++ b/fw/wp2-stub/src/settings.rs
+@@ -45,28 +45,28 @@ const OUT_BOTTOM_LEFT: u32 = 0xD;
+ const GAP: i32 = 8;
+ 
+ #[repr(C)]
+-struct TextRec {
++pub struct TextRec {
+     text: *const u8,
+     zero: u32,
+ }
+ 
+ unsafe impl Sync for TextRec {}
+ 
+-static TITLE: TextRec = TextRec { text: b"Double press\0".as_ptr(), zero: 0 };
++static TITLE: TextRec = TextRec { text: "Подвійне натискання\0".as_ptr(), zero: 0 };
+ static SUBTITLE: TextRec =
+     TextRec { text: (STUB_RAM as usize + offset_of!(StubRam, pick_name)) as *const u8, zero: 0 };
+ 
+-const fn rec(text: &'static [u8]) -> TextRec {
++pub const fn rec(text: &'static [u8]) -> TextRec {
+     TextRec { text: text.as_ptr(), zero: 0 }
+ }
+ 
+ static ACTIVITY_TITLE: TextRec = rec(b"Activity\0");
+ static ACTIVITY_SUBTITLE: TextRec = rec(b"View, colors\0");
+-static HAPTIC_SUBTITLE: TextRec = rec(b"Custom\0");
+-static HIDDEN_TITLE: TextRec = rec(b"Hidden apps\0");
++static HAPTIC_SUBTITLE: TextRec = rec("Власна\0".as_bytes());
++static HIDDEN_TITLE: TextRec = rec("Приховане\0".as_bytes());
+ // by their number
+-static COUNT_TEXT: [[u8; 8]; MOST + 1] = {
+-    let mut t = [[0; 8]; MOST + 1];
++static COUNT_TEXT: [[u8; 12]; MOST + 1] = {
++    let mut t = [[0; 12]; MOST + 1];
+     let mut n = 0;
+     while n <= MOST {
+         t[n] = count_text(n);
+@@ -91,22 +91,23 @@ macro_rules! stock {
+ }
+ 
+ pub extern "C" fn wp2_settings_layout(view: *mut u8) -> i32 {
+-    layout::<false>(view, false)
++    layout::<false>(view, false, None)
+ }
+ 
+ /// `wp2_settings_layout` with "Hidden apps" below "Double press" (stub 43), for a firmware whose list hides stock rows
+ /// (applist.rs `app_rows`)
+ pub extern "C" fn wp2_settings_layout_hidden(view: *mut u8) -> i32 {
+-    layout::<false>(view, true)
++    layout::<false>(view, true, None)
+ }
+ 
+ /// ... and with "Activity" between them (stub 50), for a firmware with our Activity (activity.rs)
+ pub extern "C" fn wp2_settings_layout_activity(view: *mut u8) -> i32 {
+-    layout::<true>(view, true)
++    layout::<true>(view, true, None)
+ }
+ 
++/// `more` gets the view's data and the last row, for a row of a firmware's own (`add_row`).
+ /// `EMBER`: with "Activity" and our own icons (accent.rs `row_icon`), which only its image has.
+-fn layout<const EMBER: bool>(view: *mut u8, hidden: bool) -> i32 {
++pub fn layout<const EMBER: bool>(view: *mut u8, hidden: bool, more: Option<fn(*mut u8, *mut u8)>) -> i32 {
+     let rc = stock!(STOCK_LAYOUT, fn(*mut u8) -> i32)(view);
+     let data = unsafe { *(view.add(0x14) as *const *mut u8) };
+     if rc != 0 || data.is_null() {
+@@ -117,7 +118,7 @@ fn layout<const EMBER: bool>(view: *mut u8, hidden: bool) -> i32 {
+         let row = unsafe { *(data.add(ROWS + 4 * HAPTIC) as *const *mut u8) };
+         let subtitle = stock!(OBJ_GET_CHILD, fn(*mut u8, i32) -> *mut u8)(row, 2);
+         if !subtitle.is_null() {
+-            stock!(TEXT_SET, fn(*mut u8, *const TextRec) -> ())(subtitle, &HAPTIC_SUBTITLE);
++            set_rec(subtitle, &HAPTIC_SUBTITLE);
+         }
+     }
+     read_name();
+@@ -130,17 +131,20 @@ fn layout<const EMBER: bool>(view: *mut u8, hidden: bool) -> i32 {
+     }
+     if hidden {
+         let n = wp2_core::hidden::read().count_ones() as usize;
+-        let row = add_row(data, row, APP_VIEW, &HIDDEN_TITLE, &HIDDEN_COUNT[n.min(MOST)], clicked, LAUNCH_HIDDEN);
++        row = add_row(data, row, APP_VIEW, &HIDDEN_TITLE, &HIDDEN_COUNT[n.min(MOST)], clicked, LAUNCH_HIDDEN);
+         if EMBER {
+             own_icon(row, 2);
+         }
+     }
++    if let Some(more) = more.filter(|_| !row.is_null()) {
++        more(data, row);
++    }
+     rc
+ }
+ 
+ /// A row below `prev` with stock row `icon`'s icon; `on_tap` gets a tap, with `user`. NULL when it was not made.
+-fn add_row(data: *mut u8, prev: *mut u8, icon: usize, title: &'static TextRec, subtitle: &'static TextRec,
+-           on_tap: extern "C" fn(*mut u8), user: u8) -> *mut u8 {
++pub fn add_row(data: *mut u8, prev: *mut u8, icon: usize, title: &'static TextRec, subtitle: &'static TextRec,
++               on_tap: extern "C" fn(*mut u8), user: u8) -> *mut u8 {
+     let cont = unsafe { *(data.add(CONT) as *const *mut u8) };
+     if cont.is_null() || prev.is_null() {
+         return core::ptr::null_mut();
+@@ -159,6 +163,11 @@ fn add_row(data: *mut u8, prev: *mut u8, icon: usize, title: &'static TextRec, s
+     row
+ }
+ 
++/// The text of a row's title or subtitle.
++pub fn set_rec(label: *mut u8, text: &'static TextRec) {
++    stock!(TEXT_SET, fn(*mut u8, *const TextRec) -> ())(label, text);
++}
++
+ /// Our icon `i` in place of the stock's in `row`; without memory for it that one stays.
+ fn own_icon(row: *mut u8, i: usize) {
+     let img = if row.is_null() { row } else { stock!(OBJ_GET_CHILD, fn(*mut u8, i32) -> *mut u8)(row, 0) };
+@@ -186,7 +195,8 @@ fn read_name() {
+         }
+     }
+     if n <= 1 || name[0] == 0 {
+-        name[..4].copy_from_slice(b"Off\0");
++        let off = "Вимк.\0".as_bytes();
++        name[..off.len()].copy_from_slice(off);
+     }
+ }
+ 
+diff --git a/fw/wp2-stub/src/shade.rs b/fw/wp2-stub/src/shade.rs
+index e3fca5c..2b9594b 100644
+--- a/fw/wp2-stub/src/shade.rs
++++ b/fw/wp2-stub/src/shade.rs
+@@ -79,6 +79,9 @@ macro_rules! stock {
+ }
+ pub(crate) use stock;
+ 
++// Inlined, these five leave LLVM without registers in a long layout; rustc 1.97 does not report that and the code is
++// broken. Calls are smaller, too.
++#[inline(never)]
+ pub fn style(o: Obj, prop: u32, value: u32, state: u32) {
+     stock!(LV_OBJ_SET_LOCAL_STYLE_PROP, fn(Obj, u32, u32, u32))(o, prop, value, state)
+ }
+@@ -87,6 +90,7 @@ pub fn child(o: Obj, i: i32) -> Obj {
+     stock!(LV_OBJ_GET_CHILD, fn(Obj, i32) -> Obj)(o, i)
+ }
+ 
++#[inline(never)]
+ pub fn align(o: Obj, to: u32, x: i32, y: i32) {
+     stock!(LV_OBJ_ALIGN, fn(Obj, u32, i32, i32))(o, to, x, y)
+ }
+@@ -160,6 +164,7 @@ pub extern "C" fn set_text_opa(o: Obj, v: i32) {
+ }
+ 
+ /// A filled box that takes no touch.
++#[inline(never)]
+ pub fn boxed(parent: Obj, w: i32, h: i32, radius: u32, color: u32) -> Obj {
+     let o = stock!(LV_OBJ_CREATE, fn(Obj) -> Obj)(parent);
+     stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(o, SCROLLABLE | CLICKABLE);
+@@ -170,6 +175,7 @@ pub fn boxed(parent: Obj, w: i32, h: i32, radius: u32, color: u32) -> Obj {
+     o
+ }
+ 
++#[inline(never)]
+ pub fn label(parent: Obj, font: &'static Font, text: &[u8]) -> Obj {
+     let o = stock!(LV_LABEL_CREATE, fn(Obj) -> Obj)(parent);
+     style(o, LV_STYLE_TEXT_FONT, font as *const Font as u32, 0);
+@@ -178,6 +184,7 @@ pub fn label(parent: Obj, font: &'static Font, text: &[u8]) -> Obj {
+ }
+ 
+ /// `clicked` gets a tap on `o`, with `user_data`.
++#[inline(never)]
+ pub fn on_click(o: Obj, clicked: extern "C" fn(*mut u8), user_data: usize) {
+     stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(o, CLICKABLE);
+     stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, usize) -> *mut u8)(o, clicked, CLICKED, user_data);
+@@ -269,7 +276,7 @@ fn layout(scr: Obj) -> Obj {
+ 
+     let line = label(root, &TEXT24, b"\0");
+     stock!(LV_LABEL_SET_LONG_MODE, fn(Obj, u32))(line, LABEL_DOT);
+-    stock!(LV_OBJ_SET_SIZE, fn(Obj, i32, i32))(line, 300, 30);
++    stock!(LV_OBJ_SET_SIZE, fn(Obj, i32, i32))(line, 340, 30);
+     style(line, LV_STYLE_TEXT_ALIGN, 2, 0);
+     style(line, LV_STYLE_TEXT_COLOR, ON_SURFACE_VARIANT, 0);
+     align(line, TOP_MID, 0, 344);
+@@ -291,7 +298,7 @@ fn refresh(root: Obj) {
+     let hour = if twelve { (t[2] + 11) % 12 + 1 } else { t[2] };
+     let (h, m) = (digits(hour), digits(t[1]));
+     set_text(child(root, TIME), &[h[0], h[1], b':', m[0], m[1], 0][(twelve && hour < 10) as usize..]);
+-    set_text(child(root, LINE), if prop(PROP_CONNECTED) & 0xFF != 0 { b"Phone connected\0" } else { b"Phone not connected\0" });
++    set_text(child(root, LINE), if prop(PROP_CONNECTED) & 0xFF != 0 { b"\0" } else { "Телефон не підключено\0".as_bytes() });
+ }
+ 
+ /// The tiles and the battery.
+@@ -339,22 +346,22 @@ extern "C" fn tapped(e: *mut u8) {
+             let level = prop(PROP_BRIGHTNESS);
+             let next = if level & AUTO != 0 { 0 } else if level & 0xFF >= LEVELS - 1 { level & 0xFF | AUTO } else { (level & 0xFF) + 1 };
+             set(PROP_BRIGHTNESS, next);
+-            if next & AUTO != 0 { b"Automatic brightness\0" } else { b"Brightness\0" }
++            if next & AUTO != 0 { "Автояскравість\0".as_bytes() } else { "Яскравість\0".as_bytes() }
+         }
+         DND => {
+             let on = prop(PROP_DND_NOW) == 0;
+             set(PROP_DND, on.into());
+-            if on { b"Do not disturb is on\0" } else { b"Do not disturb is off\0" }
++            if on { "Не турбувати: увімк.\0".as_bytes() } else { "Не турбувати: вимк.\0".as_bytes() }
+         }
+         AOD => {
+             // ponytail: on is "while worn"; hours set in the stock settings are not remembered over off and on
+             let on = prop(PROP_AOD) == 0;
+             set(PROP_AOD, if on { 2 } else { 0 });
+-            if on { b"Always-on is on\0" } else { b"Always-on is off\0" }
++            if on { "Екран не гасне\0".as_bytes() } else { "Екран гасне\0".as_bytes() }
+         }
+         BATTERY_TAP if prop(PROP_ECO) != 0 => {
+             set(PROP_ECO, 0);
+-            b"Power saving is off\0"
++            "Економію енергії вимкнено\0".as_bytes()
+         }
+         BATTERY_TAP => return open(ASK_VIEW, ASK_ECO),
+         FLASHLIGHT => return open(FLASHLIGHT_VIEW, 0),
+diff --git a/fw/wp2-stub/src/update.rs b/fw/wp2-stub/src/update.rs
+index a9c30e6..d1ae89d 100644
+--- a/fw/wp2-stub/src/update.rs
++++ b/fw/wp2-stub/src/update.rs
+@@ -43,7 +43,7 @@ fn caption(ram: &StubRam) {
+         if rd(t + TIMER_CB) == PAINT {
+             let label = rd(rd(t + TIMER_DATA) + LABEL);
+             let text: &[u8] =
+-                if ram.xfer_slot == LOADER_SLOT { b"Updating loader...\0" } else { b"Updating app...\0" };
++                if ram.xfer_slot == LOADER_SLOT { "Оновлення App Loader…\0".as_bytes() } else { "Оновлення застосунку…\0".as_bytes() };
+             return call(LV_LABEL_SET_TEXT, label, text.as_ptr() as u32);
+         }
+         t = rd(t + rd(TIMERS) + 4);
+diff --git a/fw/wp2-stub/src/vibration.rs b/fw/wp2-stub/src/vibration.rs
+index 3df61da..899f0c6 100644
+--- a/fw/wp2-stub/src/vibration.rs
++++ b/fw/wp2-stub/src/vibration.rs
+@@ -24,7 +24,17 @@ const LEVELS: *const [u32; 4] = 0x1025_9E80 as *const _;
+ const OFF: u32 = 2;
+ 
+ /// The roller's rows, of the stock's Strong, Standard and Off; the level of each, "Weak" being 3 and Off the stock's 2.
+-pub static FORMAT: [u8; 21] = *b"%s\n%s\nWeak\nCustom\n%s\0";
++pub static FORMAT: [u8; FORMAT_SIZE] = {
++    let text = "%s\n%s\nСлабка\nВласна\n%s\0".as_bytes();
++    let mut all = [0; FORMAT_SIZE];
++    let mut i = 0;
++    while i < text.len() {
++        all[i] = text[i];
++        i += 1;
++    }
++    all
++};
++pub const FORMAT_SIZE: usize = 36;
+ const CUSTOM: u32 = 3;
+ const LEVEL: [u32; 5] = [0, 1, 3, 0, OFF];
+ 

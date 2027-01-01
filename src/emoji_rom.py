@@ -26,7 +26,7 @@ from wp2apps import emoji
 
 import emoji_art
 
-COLORS = 48
+COLORS = 40
 
 LOW = 0xE0000
 SEQUENCE = 0xF0000

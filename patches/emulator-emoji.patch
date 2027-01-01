@@ -48,3 +48,42 @@ index 5ab75ee..920a058 100644
              uint16_t rgb = wp2_de_pixel(layer, src);
              unsigned a = src[2] * plane_alpha / 255;
              unsigned inv = 255 - a;
+diff --git a/emulator/rom/compat.c b/emulator/rom/compat.c
+index 9b68754..51ce7f4 100644
+--- a/emulator/rom/compat.c
++++ b/emulator/rom/compat.c
+@@ -174,12 +174,33 @@ static void blend_argb8565(uint8_t *dst, const uint8_t *src,
+     }
+ }
+ 
++/* Slot 4: emoji, alpha << 18 | red << 12 | green << 6 | blue in three bytes, when a clip leaves only a part. */
++static void blend_argb6666(uint8_t *dst, const uint8_t *src,
++                           uint16_t dst_pitch, uint16_t src_pitch,
++                           uint16_t width, uint16_t height)
++{
++    for (unsigned y = 0; y < height; y++) {
++        uint8_t *out = dst + y * (unsigned)dst_pitch;
++        const uint8_t *in = src + y * (unsigned)src_pitch;
++        for (unsigned x = 0; x < width; x++, in += 3, out += 2) {
++            unsigned v = in[0] | (in[1] << 8) | (in[2] << 16);
++            if (!(v >> 18)) continue;
++            unsigned fg = (v >> 2 & 0xf800) | (v >> 1 & 0x07e0) | (v >> 1 & 31);
++            fg = blend_rgb565(fg, out, (v >> 18) * 255 / 63);
++            out[0] = fg & 255;
++            out[1] = fg >> 8;
++        }
++    }
++}
++
+ __attribute__((section(".gui_api"),used))
+ const uintptr_t gui_api[22] = {
+     [0] = FN(blend_a8),
+     [1] = FN(unsupported),
+     [2] = FN(blend_argb8565),
+-    [3 ... 7] = FN(unsupported),
++    [3] = FN(unsupported),
++    [4] = FN(blend_argb6666),
++    [5 ... 7] = FN(unsupported),
+     FN(sw_cos30), FN(sw_sin30), FN(sw_transform_point32), FN(sw_transform_area16),
+     [12 ... 21] = FN(unsupported)
+ };
