@@ -96,6 +96,11 @@ class Typeface:
         face.set_char_size(round(size * self.scale * 64))
         return glyphs.draw(face, code, bpp)
 
+    def space(self, size: int) -> bitfont.Glyph:
+        face = self.face()
+        face.set_char_size(round(size * self.scale * 64))
+        return glyphs.space(face)
+
 
 def replace(files: dict[str, bytes], fonts: Fonts) -> dict[str, bytes]:
     """Ті самі файли з новими літерами в шрифтах."""
@@ -138,7 +143,7 @@ def restyle(
         loosen(font, new, size, digits)
     if not text:
         return new
-    space = bitfont.Glyph(text.render(size, ord("n"), font.bpp).adv, 0, 0, 0, 0, b"")
+    space = text.space(size)
     return new | {code: space for code in (0x20, 0xA0) if code == 0x20 or code in font.glyphs}
 
 

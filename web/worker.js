@@ -2,7 +2,6 @@
 import { loadPyodide } from "./pyodide/pyodide.mjs";
 import loadFreetype from "./freetype/freetype.mjs";
 
-const say = (text) => postMessage({ step: text });
 let ready;
 
 async function bytes(path) {
@@ -59,25 +58,46 @@ import web
   return python;
 }
 
-onmessage = async ({ data }) => {
-  try {
-    if (!ready) say("Готую інструменти");
-    ready ??= start();
-    const python = await ready;
-    python.FS.writeFile("/fw/stock.bin", new Uint8Array(data.stock));
-    const fonts = async (font) => {
-      const files = font && (await Promise.all(font.files.map(async ([weight, source]) =>
-        [weight, typeof source === "string" ? await bytes(source) : new Uint8Array(source)])));
-      return files || null;
-    };
-    const build = python.pyimport("web").build;
-    const result = build(JSON.stringify(data.parts), python.toPy(await fonts(data.text)),
-      python.toPy(await fonts(data.figures)), say);
+const fontFiles = async (python, font) => {
+  const files = font && (await Promise.all(font.files.map(async ([weight, source]) =>
+    [weight, typeof source === "string" ? await bytes(source) : new Uint8Array(source)])));
+  return python.toPy(files || null);
+};
+
+const WORK = {
+  stock(python, { stock }) {
+    python.FS.writeFile("/fw/stock.bin", new Uint8Array(stock));
+  },
+  texts: (python, _, web) => JSON.parse(web.texts()),
+  async preview(python, { text, figures, changes, lines }, web) {
+    const result = web.preview(await fontFiles(python, text), await fontFiles(python, figures), JSON.stringify(changes),
+      JSON.stringify(lines));
+    const plain = result.toJs({ dict_converter: Object.fromEntries });
+    result.destroy();
+    return plain;
+  },
+  async build(python, { parts, text, figures, changes }, web, tell) {
+    const result = web.build(JSON.stringify(parts), await fontFiles(python, text), await fontFiles(python, figures),
+      JSON.stringify(changes), tell);
     const image = result.toJs();
     result.destroy();
-    postMessage({ image: image.buffer }, [image.buffer]);
-  } catch (error) {
-    const last = String(error.message).trim().split("\n").pop();
-    postMessage({ error: last.replace(/^\w*(Error|Exit): /, ""), details: String(error.stack ?? error) });
-  }
+    return image.buffer;
+  },
+};
+
+let queue = Promise.resolve(); // по одній справі за раз: Python один
+onmessage = ({ data }) => {
+  queue = queue.then(async () => {
+    const tell = (step) => postMessage({ id: data.id, step });
+    try {
+      if (!ready) tell("Готую інструменти");
+      ready ??= start();
+      const python = await ready;
+      const result = await WORK[data.work](python, data, python.pyimport("web"), tell);
+      postMessage({ id: data.id, result }, result instanceof ArrayBuffer ? [result] : []);
+    } catch (error) {
+      const last = String(error.message).trim().split("\n").pop();
+      postMessage({ id: data.id, error: last.replace(/^\w*(Error|Exit): /, ""), details: String(error.stack ?? error) });
+    }
+  });
 };

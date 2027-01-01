@@ -1,44 +1,32 @@
-// Запускає ../worker.js і тримає зібраний образ, поки вибір не змінився.
-import { chosen, config, font, onChange, parts } from "./config.js";
+// Збірка: що зараз робиться і готовий образ, поки вибір не змінився.
+import { chosen, config, onChange, parts } from "./config.js";
 import { hex } from "./dom.js";
+import { choice, work } from "./work.js";
 
 export const build = { running: false, step: 0, says: "", result: undefined, error: undefined };
-let worker;
 
-const fontFiles = (id) => {
-  const found = font(id);
-  return found && { files: Object.entries(found.files).map(([weight, source]) =>
-    [Number(weight), typeof source === "string" ? `./${source}` : source.slice(0)]) };
-};
+const key = () => JSON.stringify([chosen(), config.text, config.figures, config.changes]);
+let last = key();
 
-export function run(stock, show) {
-  const message = { parts: chosen(), text: fontFiles(config.text), figures: fontFiles(config.figures), stock: stock.slice(0) };
-  const full = message.parts.length === parts.length && !config.text && !config.figures;
+export async function run(show) {
+  const plain = chosen().length === parts.length && !config.text && !config.figures && !Object.keys(config.changes).length;
   const started = performance.now();
   Object.assign(build, { running: true, step: 0, says: "", result: undefined, error: undefined });
   show();
-  const end = (values) => {
-    Object.assign(build, { running: false, says: "" }, values);
-    if (build.error) {
-      worker?.terminate();
-      worker = undefined;
-    }
-    show();
-  };
-  worker ??= new Worker("worker.js", { type: "module" });
-  worker.onerror = (problem) => end({ error: problem.message || "Цей браузер не може запустити збірку" });
-  worker.onmessage = async ({ data }) => {
-    if (data.error) return end({ error: data.error, details: data.details });
-    if (data.image) {
-      return end({ result: { image: data.image, name: full ? "fmc-ukr.bin" : "fmc-my.bin", sha256: await hex(data.image),
-        seconds: Math.round((performance.now() - started) / 1000) } });
-    }
-    if (data.step.includes(":")) return; // розміри розділів потрібні лише в терміналі
-    build.step += 1;
-    build.says = data.step;
-    show();
-  };
-  worker.postMessage(message, [message.stock]);
+  try {
+    const image = await work("build", { parts: chosen(), ...choice() }, (step) => {
+      if (step.includes(":")) return; // розміри розділів потрібні лише в терміналі
+      build.step += 1;
+      build.says = step;
+      show();
+    });
+    build.result = { image, name: plain ? "fmc-ukr.bin" : "fmc-my.bin", sha256: await hex(image),
+      seconds: Math.round((performance.now() - started) / 1000) };
+  } catch (error) {
+    build.error = error;
+  }
+  Object.assign(build, { running: false, says: "" });
+  show();
 }
 
 export function save() {
@@ -50,9 +38,7 @@ export function save() {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-const choice = () => JSON.stringify([chosen(), config.text, config.figures]);
-let last = choice();
 onChange(() => {
-  if (choice() !== last) build.result = build.error = undefined; // зібране вже не відповідає вибору
-  last = choice();
+  if (key() !== last) build.result = build.error = undefined; // зібране вже не відповідає вибору
+  last = key();
 });

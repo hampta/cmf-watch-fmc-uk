@@ -7,5 +7,6 @@ patches/emulator-emoji.patch: зміна до емулятора з cmf-watch-ut
 Шрифти збірки mono: Iosevka Charon Mono та JetBrains Mono (обидва SIL Open Font License 1.1).
 Стокова прошивка JX402 1.0.0.73 належить виробникові годинника. Її тут немає, і зібраний на ній образ не можна
 викладати публічно.
+web/js/ble.js: протокол оновлення перенесено з FMC Companion, github.com/fmctools/companion (MIT, Copyright (c) 2026 CMF Tech Community; текст у LICENSE.fmc-companion).
 Вебзбірка містить також Pyodide (MPL 2.0), FreeType (FreeType License) і шрифти з web/fonts.json (усі SIL Open Font
 License 1.1, github.com/google/fonts).

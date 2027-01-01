@@ -11,9 +11,12 @@ work=$1 sdk=$2 site=$3
 web=$(cd "$(dirname "$0")" && pwd)
 
 rm -rf "$site"
-mkdir -p "$site/kit" "$site/fonts" "$site/pyodide" "$work/web-fonts"
+mkdir -p "$site/kit" "$site/emoji" "$site/fonts" "$site/pyodide" "$work/web-fonts"
 cp -r "$web"/{index.html,style.css,worker.js,js} "$site/"
 cp "$work"/{stub.bin,kit.json,emoji.rom,loader.wp2app} "$site/kit/"
+for code in $(grep -m1 '^const EMOJI' "$web/js/watch.js" | grep -oE '[0-9a-f]{4,5}(-[0-9a-f]+)*'); do
+    cp "$work/twemoji/assets/72x72/$code.png" "$site/emoji/"
+done
 
 if [ ! -f "$work/pyodide-$PYODIDE.tgz" ]; then
     curl -fsSL -o "$work/pyodide-$PYODIDE.tgz" "https://registry.npmjs.org/pyodide/-/pyodide-$PYODIDE.tgz"

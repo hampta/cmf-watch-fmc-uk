@@ -31,7 +31,13 @@ LANGUAGE_NAME = 313  # номер рядка з назвою мови: "Бълг
 FORMAT = re.compile(r"%[-+0#]*\d*(?:\.\d+)?(?:hh|h|ll|l)?[a-zA-Z%]")
 
 
-def build(stock: bytes, chosen: frozenset[str], loader: bytes, fonts: typeface.Fonts | None) -> bytes:
+def build(
+    stock: bytes,
+    chosen: frozenset[str],
+    loader: bytes,
+    fonts: typeface.Fonts | None,
+    changes: dict[int, str] | None = None,
+) -> bytes:
     """Повертає новий `res.bin`.
 
     `loader`: пакет App Loader, який прошивка сама ставить під час запуску. `fonts`: шрифти замість Inter.
@@ -39,7 +45,7 @@ def build(stock: bytes, chosen: frozenset[str], loader: bytes, fonts: typeface.F
     files = firmware.sdfs_files(stock)
     if pack(files) != stock:
         raise ValueError("не вдалося відтворити стоковий res.bin байт у байт")
-    texts = read_texts() if "ukrainian" in chosen else {}
+    texts = read_texts() | (changes or {}) if "ukrainian" in chosen else {}
     if texts:
         check(texts, files["bt_watch.eng"])
         files = add_language(files, texts)

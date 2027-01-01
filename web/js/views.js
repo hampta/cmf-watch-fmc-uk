@@ -1,12 +1,15 @@
 // Три екрани: збірка (огляд), частини, шрифти.
 import { addFont, blocked, change, chosen, config, font, fonts, parts, sameSet, SETS } from "./config.js";
-import { build } from "./builder.js";
+import { build, save } from "./builder.js";
 import { $, make } from "./dom.js";
+import { installView, possible } from "./install.js";
+import { fit, paintScreen } from "./pixels.js";
 import { stock } from "./stock.js";
+import { mine, showWide, textList } from "./texts.js";
 import { load, show } from "./watch.js";
 
 const REPOSITORY = "https://github.com/hampta/cmf-watch-fmc-uk";
-export const TITLES = { "": "Своя прошивка", parts: "Частини", fonts: "Шрифти" };
+export const TITLES = { "": "Своя прошивка", parts: "Частини", fonts: "Шрифти", texts: "Написи", install: "Встановлення" };
 let problem = ""; // чому не підійшов свій шрифт
 let figures = false; // на екрані шрифтів вибираємо цифри, а не текст
 
@@ -33,7 +36,9 @@ function overview() {
   const details = make("div", { className: "details" },
     open("Частини", `${chosen().length} з ${parts.length}`, () => change({ view: "parts" })),
     open("Шрифти", faces, () => change({ view: "fonts" })),
-    open("Стоковий образ", stock.note, () => $("stock").click(), stock.bad));
+    config.on.has("ukrainian") && open("Написи", mine() ? `Своїх: ${mine()}` : "Можна змінити будь-який", () => change({ view: "texts" })),
+    open("Стоковий образ", stock.note, () => $("stock").click(), stock.bad),
+    open("Встановлення", possible ? "Просто з браузера, також заводської прошивки" : "У цьому браузері недоступне", () => change({ view: "install" })));
   return [result(), sets, details, make("footer", {},
     make("p", {}, "Лише для CMF Watch Pro 2. Збирається в цьому браузері, образ нікуди не надсилається."),
     make("p", {}, "На справжньому годиннику перевірено лише повну збірку з Inter. Стоковим образом можна повернутися назад."),
@@ -42,14 +47,15 @@ function overview() {
 
 function result() {
   if (build.error) {
-    return make("section", { className: "result bad" }, make("h2", {}, "Не зібралося"), make("p", {}, build.error),
-      build.details && make("details", {}, make("summary", {}, "Подробиці"), make("pre", {}, build.details)));
+    return make("section", { className: "result bad" }, make("h2", {}, "Не зібралося"), make("p", {}, build.error.message),
+      build.error.details && make("details", {}, make("summary", {}, "Подробиці"), make("pre", {}, build.error.details)));
   }
   if (!build.result) return null;
   const { image, seconds, sha256 } = build.result;
   const size = (image.byteLength / (1 << 20)).toFixed(1).replace(".", ",");
   return make("section", { className: "result" }, make("h2", {}, "Прошивка готова"),
-    make("p", {}, `${size} МБ, зібрано за ${seconds} с`), make("code", {}, `sha256 ${sha256}`));
+    make("p", {}, `${size} МБ, зібрано за ${seconds} с`), make("code", {}, `sha256 ${sha256}`),
+    possible && make("button", { type: "button", className: "second", onclick: save }, "Зберегти файл"));
 }
 
 function partList() {
@@ -77,19 +83,30 @@ function fontList() {
     figures = mine;
     show(mine ? "face" : "messages");
     change({});
+    paintFonts();
   });
   const faces = [{ id: "", name: "Inter", about: "як у стоковій" }, ...fonts()].map(({ id, name, about }) => {
     const line = option("font", name, about, config[target] === id, () => change({ [target]: id }));
     load(id).then((family) => { line.children[1].style.fontFamily = family; });
     return line;
   });
-  return [make("fieldset", { className: "tabs" }, make("legend", { className: "hidden" }, "Що міняти"), tab("Текст", false), tab("Великі цифри", true)),
+  const wide = open("", "", showWide);
+  wide.hidden = true;
+  wideNote = () => {
+    wide.hidden = !fit.wide.length || !config.on.has("ukrainian");
+    wide.replaceChildren(make("span", {}, `Можуть не вміститися: ${fit.wide.length}`), make("small", {}, "Переглянути й скоротити ці написи"));
+  };
+  wideNote();
+  return [make("fieldset", { className: "tabs" }, make("legend", { className: "hidden" }, "Що міняти"), tab("Текст", false), tab("Великі цифри", true)), wide,
     make("fieldset", {}, make("legend", { className: "hidden" }, "Шрифт"), ...faces),
     open("Додати свій TTF або OTF", problem || "З українськими літерами, можна кілька накреслень одразу", () => $("own").click(), Boolean(problem))];
 }
 
-export const VIEWS = { "": overview, parts: partList, fonts: fontList };
-export const firstScene = () => (config.view === "fonts" && !figures ? "messages" : config.view === "parts" ? parts[0].name : "face");
+let wideNote = () => {};
+export const paintFonts = () => paintScreen(figures ? "figures" : "text", () => wideNote());
+
+export const VIEWS = { "": overview, parts: partList, fonts: fontList, texts: textList, install: installView };
+export const firstScene = () => (config.view === "texts" || (config.view === "fonts" && !figures) ? "messages" : config.view === "parts" ? parts[0].name : "face");
 
 const WEIGHTS = [[/thin|hairline/i, 100], [/(extra|ultra)[-_ ]?light/i, 200], [/light/i, 300], [/semi[-_ ]?bold|demi/i, 600],
   [/(extra|ultra)[-_ ]?bold|black|heavy/i, 800], [/medium/i, 500], [/bold/i, 700]];

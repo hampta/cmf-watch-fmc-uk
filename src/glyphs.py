@@ -55,6 +55,12 @@ def render(face: freetype.Face, size: int, code: int, bpp: int) -> bitfont.Glyph
     return glyph._replace(adv=int(face.glyph.linearHoriAdvance / 65536))
 
 
+def space(face: freetype.Face) -> bitfont.Glyph:
+    """Пробіл у розмірі, який уже задано для `face`."""
+    face.load_char(" ", LOAD_FLAGS)
+    return bitfont.Glyph(round(face.glyph.linearHoriAdvance / 65536), 0, 0, 0, 0, b"")
+
+
 def draw(face: freetype.Face, code: int, bpp: int) -> bitfont.Glyph:
     """Символ `code` у розмірі, який уже задано для `face`."""
     face.load_char(chr(code), LOAD_FLAGS)

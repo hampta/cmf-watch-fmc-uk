@@ -31,8 +31,12 @@ def build(
     chosen: frozenset[str] = parts.ALL,
     fonts: typeface.Fonts | None = None,
     say: Callable[[str], None] = print,
+    changes: dict[int, str] | None = None,
 ) -> bytes:
-    """`chosen`: назви частин із parts.py. `fonts`: шрифти замість Inter."""
+    """`chosen`: назви частин із parts.py. `fonts`: шрифти замість Inter.
+
+    `changes`: свої тексти замість тих, що в text/uk.txt, за номером.
+    """
     parts.check(chosen)
     if hashlib.sha256(stock).hexdigest() != STOCK_SHA256:
         raise ValueError("це не стоковий образ JX402 1.0.0.73")
@@ -43,7 +47,7 @@ def build(
 
     say("Малюю літери")
     new = {
-        "res.bin": resources.build(old["res.bin"], chosen, kit.loader, fonts),
+        "res.bin": resources.build(old["res.bin"], chosen, kit.loader, fonts, changes),
         "fonts.bin": resources.notification_font(old["fonts.bin"], fonts),
     }
     say("Збираю програму")

@@ -2,6 +2,8 @@
 import { config, font, parts } from "./config.js";
 import { $ } from "./dom.js";
 
+// Ті самі картинки Twemoji, що й у прошивці: системні емодзі на кожному телефоні свої.
+const EMOJI = ["1f1fa-1f1e6", "1f4e6", "1f35e", "1f384", "2764-fe0f-200d-1f525", "1f6b2"];
 const COLORS = ["#ff4a1c", "#ff5068", "#ffb000", "#3bd98a", "#1fd0e6", "#689dff", "#bd90ff", "#ff7ad2"];
 const icon = (path, kind = "") => `<i class="${kind}"><svg viewBox="0 0 24 24"><path d="${path}"/></svg></i>`;
 const SUN = "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1";
@@ -36,13 +38,13 @@ const SCENES = {
     return `<div class="month">${[...days].map((day) => `<span class="soft">${day}</span>`).join("")}${"<span></span>".repeat(empty)}${
       Array.from({ length: 24 }, (_, i) => `<span${i ? "" : ' class="today"'}>${i + 1}</span>`).join("")}</div>`;
   },
-  emoji: () => `<p class="emoji">🇺🇦 📦 🍞<br>🎄 ❤️‍🔥 🚲</p>`,
+  emoji: () => `<div class="emoji">${EMOJI.map((code) => `<img src="emoji/${code}.png" alt="">`).join("")}</div>`,
   loader: () => list([GRID, "App Loader"], [GRID, "Бейдж"], [GRID, "Зміна"]),
   face: () => `<p class="accent">${config.on.has("ukrainian") ? "Пт" : "Fri"} ${config.on.has("dates") ? "01.01" : "01/01"}</p><p class="time">10:39</p>`,
 };
 let scene = "face";
 
-export function show(name) {
+export function show(name = scene) {
   scene = name;
   const part = parts.find((found) => found.name === name);
   const off = Boolean(part) && !config.on.has(name);
@@ -66,7 +68,6 @@ export async function load(id) {
 }
 
 export async function redraw() {
-  show(scene);
   for (const id of ["text", "figures"]) {
     document.documentElement.style.setProperty(`--${id}-font`, await load(config[id]));
   }

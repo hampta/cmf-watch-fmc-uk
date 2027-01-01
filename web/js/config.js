@@ -10,7 +10,8 @@ export const SETS = [
   { title: "Звичайна FMC", about: "Стокові екрани й мови, підписи FMC українські", on: [] },
 ];
 
-export const config = { view: "", on: new Set(names), text: "", figures: "" };
+export const config = { view: "", on: new Set(names), text: "", figures: "", changes: {} };
+const VIEWS = ["parts", "fonts", "texts", "install"];
 const watchers = [];
 export const onChange = (watcher) => watchers.push(watcher);
 
@@ -29,7 +30,7 @@ export const sameSet = (set) => set.on.length === chosen().length && set.on.ever
 function read() {
   const saved = new URLSearchParams(location.hash.slice(1));
   const without = new Set((saved.get("without") ?? "").split(","));
-  config.view = ["parts", "fonts"].includes(saved.get("view")) ? saved.get("view") : "";
+  config.view = VIEWS.includes(saved.get("view")) ? saved.get("view") : "";
   config.on = new Set(names.filter((name) => !without.has(name)));
   for (const id of ["text", "figures"]) config[id] = font(saved.get(id)) ? saved.get(id) : "";
 }
@@ -44,11 +45,28 @@ function address() {
   return state.size ? `#${state}`.replaceAll("%2C", ",") : location.pathname;
 }
 
-export function change(values) {
+/** `quiet`: екран сам уже показує зміну. */
+export function change(values, quiet = false) {
   const moved = "view" in values && values.view !== config.view;
   Object.assign(config, values);
   history[moved ? "pushState" : "replaceState"](null, "", address());
-  for (const watcher of watchers) watcher(moved);
+  for (const watcher of watchers) watcher(moved, quiet);
+}
+
+// Свої тексти задовгі для адреси, тож лежать у пам'яті браузера.
+const TEXTS = "texts";
+try {
+  config.changes = JSON.parse(localStorage.getItem(TEXTS)) ?? {};
+} catch { /* пам'ять закрита або зіпсована: без своїх текстів */ }
+
+export function setText(number, text) {
+  const changes = { ...config.changes };
+  if (text === undefined) delete changes[number];
+  else changes[number] = text;
+  try {
+    localStorage.setItem(TEXTS, JSON.stringify(changes));
+  } catch { /* лишаться до закриття сторінки */ }
+  change({ changes }, true);
 }
 
 addEventListener("popstate", () => {
