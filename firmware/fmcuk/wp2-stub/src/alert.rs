@@ -6,7 +6,7 @@ use wp2_core::air_alert::{self, Alert};
 use wp2_core::notes::{ENTRIES, ENTRY};
 use wp2_core::stock::{MOTOR_OURS, MOTOR_PATTERNS, MOTOR_PLAY, MOTOR_STOP, PROP_MOTOR};
 use wp2_core::vibration::plain;
-use wp2_stub::uk::{part_on, PART_ALERT};
+use wp2_stub::uk::{self, part_on, PART_ALERT};
 use wp2_stub::{notes, shade};
 
 use crate::{history, messages, threats};
@@ -19,6 +19,7 @@ const BODY: usize = 0x44;
 const FULL: u32 = 255;
 // поштовх, перерва, кількість, пауза між серіями, усього, мс
 const RAID: [u16; 6] = [1000, 250, 4, 500, 10_000, 0];
+const BALLISTIC: [u16; 6] = [220, 100, 5, 250, 9_000, 0];
 const THREAT: [u16; 6] = [300, 120, 4, 350, 8_000, 0];
 const CLEAR: [u16; 6] = [250, 150, 2, 250, 650, 0];
 
@@ -41,10 +42,12 @@ pub extern "C" fn popup(mid: u32) -> u32 {
     messages::refresh();
     if let Some(alert) = newest(mid) {
         play(match alert {
+            Alert::Ballistic => BALLISTIC,
             Alert::Raid => RAID,
             Alert::Threat => THREAT,
             Alert::Clear => CLEAR,
         });
+        crate::sound::trigger(alert);
     }
     result
 }
@@ -67,7 +70,9 @@ pub unsafe extern "C" fn buzz() {
 }
 
 extern "C" fn ours(mid: u32) -> u32 {
-    newest(mid).is_some().into()
+    // таймер уже вібрує сам
+    let timer = mid == MESSAGE_BOX && uk::ram().timer_ringing != 0 && uk::tick_ms() < uk::ram().buzz_until;
+    (timer || newest(mid).is_some()).into()
 }
 
 fn play(pattern: [u16; 6]) {
@@ -75,4 +80,5 @@ fn play(pattern: [u16; 6]) {
     unsafe { ((MOTOR_PATTERNS + 12 * MOTOR_OURS) as *mut [u16; 6]).write_volatile(pattern) };
     let play: extern "C" fn(u32, u32, u32) -> i32 = unsafe { transmute(MOTOR_PLAY as usize) };
     play(0, plain(FULL), MOTOR_OURS);
+    uk::note_buzz(pattern[4]);
 }

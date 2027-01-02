@@ -31,8 +31,10 @@ SCREENS = (
     "workout.rs",
     "history.rs",
     "threats.rs",
+    "timer.rs",
+    "sound.rs",
 )
-ALWAYS = "0123456789%:,.-!?+/ "
+ALWAYS = "0123456789%:,.-!?+/~()<>DN "
 
 
 def main(stub: Path, *folders: Path) -> None:

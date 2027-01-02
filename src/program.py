@@ -16,10 +16,57 @@ import parts
 
 LABEL = "fmcuk"  # Налаштування -> Про годинник -> Версія
 MESSAGES_VIEW = 22
+TIMER_VIEW = 0x61
 FLASHLIGHT_VIEW = 0x86
 UPGRADE_FONTS = (0x101ECD48, 0x101EC220)  # Inter Medium 28 і 32, вшиті в програму
 PARTITIONS = {"res.bin": 10, "fonts.bin": 12}  # номери в таблиці версій
 EMOJI_EXT_MAX = 143_360  # 140 КБ картинок у /NAND:C/emoji28.font, звільняє ~140 КБ у app.bin
+
+# Відповідає wp2_core::accent::COLORS (0 = як у циферблата, 1..=8 = готові кольори, 0x80 = свій)
+ACCENT_PRESETS = (
+    ("0", "Як у циферблата", "#ff4a1c"),
+    ("1", "Помаранчевий", "#ff4419"),
+    ("2", "Червоний", "#ff4f6a"),
+    ("3", "Бурштиновий", "#ffb000"),
+    ("4", "Зелений", "#3dd68c"),
+    ("5", "Бірюзовий", "#22cfe0"),
+    ("6", "Синій", "#6aa2ff"),
+    ("7", "Фіолетовий", "#b892ff"),
+    ("8", "Рожевий", "#ff7fd0"),
+)
+
+
+def parse_accent(spec: str | None) -> tuple[int, int]:
+    """Перетворює `None`/preset/`#RRGGBB` у пару `(choice, rgb565)` для `uk_default_accent`."""
+    if not spec or spec == "1":
+        return 1, 0
+    if spec in ("0", "face"):
+        return 0, 0
+    if spec.isdigit() and 1 <= int(spec) <= 8:
+        return int(spec), 0
+    raw = spec.lstrip("#")
+    if len(raw) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in raw):
+        r, g, b = int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+        rgb565 = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        return 0x80, rgb565
+    raise ValueError(f"невідомий колір акценту: {spec!r}")
+
+
+DEFAULT_ALERT_SOUND = (0x03, 2, 2)  # Ballistic+Threat, Night 23-07, Med
+
+
+def parse_alert_sound(spec: str | None) -> tuple[int, int, int]:
+    """Перетворює `'triggers,when,vol'` (напр. `'3,2,2'`) у кортеж для `uk_default_sound`."""
+    if not spec:
+        return DEFAULT_ALERT_SOUND
+    raw = spec.split(",")
+    if len(raw) != 3 or not all(p.isdigit() for p in raw):
+        raise ValueError(f"невірний формат звуку тривоги: {spec!r}")
+    triggers, when, vol = (int(p) for p in raw)
+    if not (0 <= triggers <= 15 and 0 <= when <= 4 and 1 <= vol <= 3):
+        raise ValueError(f"значення звуку тривоги поза межами: {spec!r}")
+    return triggers, when, vol
+
 
 LANGUAGE_CODE = "uk"
 LANGUAGE_NAME = "Українська"
@@ -44,11 +91,11 @@ QUICK_REPLIES = (
 FIELDS = (
     ("applist_layout", {"apps"}),
     ("applist_grid_layout", {"apps"}),
-    ("settings_layout", {"apps", "color", "alert"}),
-    ("gesture", {"workout", "lock"}),
-    ("key", {"workout", "color", "lock"}),
-    ("popup", {"alert", "history"}),
-    ("buzz", {"alert", "history"}),
+    ("settings_layout", {"apps", "color", "alert", "alert_sound"}),
+    ("gesture", {"workout", "lock", "alert", "alert_sound", "bg_timer"}),
+    ("key", {"workout", "color", "lock", "alert", "alert_sound", "bg_timer"}),
+    ("popup", {"alert", "alert_sound", "history"}),
+    ("buzz", {"alert", "alert_sound", "history", "bg_timer"}),
     ("shade", {"shade"}),
     ("accent", {"color"}),
     ("music", {"player"}),
@@ -88,14 +135,20 @@ class Stub(NamedTuple):
         """Де в `code` лежить таблиця."""
         return self.symbols[name] - firmware.APP_VBASE - firmware.STUB_OFFSET
 
-    def without(self, chosen: frozenset[str]) -> bytes:
-        """Код, у якому замість невибраних екранів ті, що у звичайній FMC, і записано маску `uk_chosen`."""
+    def without(
+        self, chosen: frozenset[str], accent: str | None = None, alert_sound: str | None = None
+    ) -> bytes:
+        """Код із невибраними частинами зі звичайної FMC та записаними прапорцями збірки."""
         code, plain = bytearray(self.code), self.at("uk_plain")
         offsets = struct.unpack_from(f"<{len(FIELDS)}H", code, self.at("uk_fields"))
         for offset, (_, need) in zip(offsets, FIELDS, strict=True):
             if not need & chosen:
                 code[offset : offset + 4] = code[plain + offset : plain + offset + 4]
         struct.pack_into("<I", code, self.at("uk_chosen"), parts.mask(chosen))
+        choice, rgb565 = parse_accent(accent)
+        struct.pack_into("<BBH", code, self.at("uk_default_accent"), choice, 0, rgb565)
+        trig, when, vol = parse_alert_sound(alert_sound)
+        struct.pack_into("<BBBB", code, self.at("uk_default_sound"), trig, when, vol, 0)
         return bytes(code)
 
 
@@ -106,11 +159,16 @@ def build(
     emoji_rom: bytes | None,
     chosen: frozenset[str],
     replies: Sequence[str] | None = None,
+    accent: str | None = None,
+    alert_sound: str | None = None,
 ) -> bytes:
     """`app.bin` із FMC і вибраними частинами, що приймає саме ці розділи."""
     emoji.rom = lambda data: data  # блок уже готовий (emoji_rom.py), пакувати його не треба
     rom = emoji_rom if "emoji" in chosen else None
-    app = bytearray(firmware.patch(stock, stub.without(chosen), weak=350, label=LABEL, emoji=rom))
+    app = bytearray(
+        firmware.patch(stock, stub.without(chosen, accent, alert_sound), weak=350, label=LABEL, emoji=rom)
+    )
+    put_state(app)
     put_upgrade_fonts(app, stub.symbols)
     if "ukrainian" in chosen:
         put_texts(app, stub.symbols, replies)
@@ -122,6 +180,8 @@ def build(
         firmware.put(app, 0x1005E174, struct.pack("<I", 0x1005D969), struct.pack("<I", ours))
     if "messages" in chosen:
         put_messages(app, stub.symbols)
+    if "bg_timer" in chosen:
+        put_timer(app, stub.symbols)
     if "flashlight" in chosen:
         put_flashlight(app, stub.symbols)
     if "color" in chosen:
@@ -272,6 +332,13 @@ def put_upgrade_fonts(app: bytearray, symbols: dict[str, int]) -> None:
         firmware.put(app, font + 24, bytes(4), struct.pack("<I", ours))
 
 
+def put_state(app: bytearray) -> None:
+    """Купа ресурсів на 256 байтів коротша: там стан наших екранів (UK_RAM у layout.rs)."""
+    for address in (0x10188508, 0x10188588, 0x101885F4):
+        old, new = firmware.HEAP_NEW, firmware.HEAP_NEW - 0x100
+        firmware.put(app, address, struct.pack("<I", old), struct.pack("<I", new))
+
+
 # --- заміна записів у VIEW_TABLE ----------------------------------------------
 
 
@@ -302,6 +369,11 @@ def put_messages(app: bytearray, symbols: dict[str, int]) -> None:
 def put_flashlight(app: bytearray, symbols: dict[str, int]) -> None:
     """Екран 0x86 (ліхтарик) малює firmware/fmcuk/wp2-stub/src/flashlight.rs."""
     replace_view(app, FLASHLIGHT_VIEW, 0x10089BBD, symbols["uk_flashlight"], "ліхтарик")
+
+
+def put_timer(app: bytearray, symbols: dict[str, int]) -> None:
+    """Екран 0x61 (фоновий таймер) малює firmware/fmcuk/wp2-stub/src/timer.rs."""
+    replace_view(app, TIMER_VIEW, 0x1008BD65, symbols["uk_timer"], "таймер")
 
 
 # --- емодзі -------------------------------------------------------------------

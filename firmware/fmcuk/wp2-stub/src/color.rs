@@ -80,14 +80,15 @@ fn choice() -> usize {
 }
 
 /// Рядок «Колір» у налаштуваннях.
-pub fn add_row(data: *mut u8, last: *mut u8) {
+pub fn add_row(data: *mut u8, last: *mut u8) -> Obj {
     let row = settings::add_row(data, last, APP_VIEW_ICON, &TITLE, current_name(), opened, 0);
     if row.is_null() {
-        return;
+        return row;
     }
     call!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(child(row, 0), HIDDEN);
     let dot = boxed(row, DOT, DOT, DOT as u32 / 2, wp2_stub::accent::system().0.into());
     align(dot, 1, 24, 40);
+    row
 }
 
 extern "C" fn opened(event: *mut u8) {

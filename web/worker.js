@@ -76,9 +76,9 @@ const WORK = {
     result.destroy();
     return plain;
   },
-  async build(python, { parts, text, figures, changes, replies }, web, tell) {
+  async build(python, { parts, text, figures, changes, replies, accent, sound }, web, tell) {
     const result = web.build(JSON.stringify(parts), await fontFiles(python, text), await fontFiles(python, figures),
-      JSON.stringify(changes), JSON.stringify(replies), tell);
+      JSON.stringify(changes), JSON.stringify(replies), accent, sound, tell);
     const image = result.toJs();
     result.destroy();
     return image.buffer;

@@ -33,10 +33,13 @@ def build(
     say: Callable[[str], None] = print,
     changes: dict[int, str] | None = None,
     replies: Sequence[str] | None = None,
+    accent: str | None = None,
+    alert_sound: str | None = None,
 ) -> bytes:
     """`chosen`: назви частин із parts.py. `fonts`: шрифти замість Inter.
 
     `changes`: свої тексти замість тих, що в text/uk.txt, за номером. `replies`: 7 швидких відповідей.
+    `accent`, `alert_sound`: типові колір і звук тривоги (program.parse_accent, parse_alert_sound).
     """
     parts.check(chosen)
     if hashlib.sha256(stock).hexdigest() != STOCK_SHA256:
@@ -51,10 +54,12 @@ def build(
     say("Малюю літери")
     new = {
         "res.bin": resources.build(old["res.bin"], chosen, kit.loader, fonts, changes, replies),
-        "fonts.bin": resources.notification_font(old["fonts.bin"], fonts, emoji_ext),
+        "fonts.bin": resources.notification_font(old["fonts.bin"], fonts, emoji_ext, chosen),
     }
     say("Збираю програму")
-    app = program.build(inner.parts["app.bin"], new, kit.stub, inline_emoji, chosen, replies)
+    app = program.build(
+        inner.parts["app.bin"], new, kit.stub, inline_emoji, chosen, replies, accent, alert_sound
+    )
     for name, size, limit in (
         ("app.bin", len(app), firmware.NOR_APP_SIZE),
         *((name, len(new[name]), resources.PARTITION_SIZE) for name in new),

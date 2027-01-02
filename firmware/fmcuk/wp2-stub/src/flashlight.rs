@@ -79,7 +79,7 @@ fn restore_brightness() {
 }
 
 #[inline(never)]
-fn apply_look(show_badge: bool) {
+fn apply_look(show_badge: bool, apply_hw: bool) {
     let r = uk::ram();
     let root = r.flash_root as Obj;
     if root.is_null() {
@@ -88,7 +88,9 @@ fn apply_look(show_badge: bool) {
     let ci = usize::from(r.flash_color) % COLORS.len();
     let lv = r.flash_level.min(LEVELS - 1);
     style(root, LV_STYLE_BG_COLOR, COLORS[ci].0, 0);
-    set(PROP_BRIGHTNESS, u32::from(lv));
+    if apply_hw {
+        set(PROP_BRIGHTNESS, u32::from(lv));
+    }
 
     let badge = r.flash_hint as Obj;
     if badge.is_null() || !show_badge {
@@ -125,7 +127,7 @@ extern "C" fn hide_badge(timer: *mut u8) {
 extern "C" fn tapped(_event: *mut u8) {
     let r = uk::ram();
     r.flash_color = (r.flash_color + 1) % COLORS.len() as u8;
-    apply_look(true);
+    apply_look(true, true);
 }
 
 fn step_level(delta: i32) {
@@ -133,7 +135,7 @@ fn step_level(delta: i32) {
     let cur = i32::from(r.flash_level.min(LEVELS - 1));
     let next = (cur + delta).clamp(0, i32::from(LEVELS - 1)) as u8;
     r.flash_level = next;
-    apply_look(true);
+    apply_look(true, true);
 }
 
 extern "C" fn crown(event: *mut u8) {
@@ -165,7 +167,7 @@ fn build(parent: Obj) {
     r.flash_root = root as u32;
     r.flash_hint = badge as u32;
     let _ = AUTO;
-    apply_look(true);
+    apply_look(false, false);
 }
 
 #[unsafe(no_mangle)]
@@ -179,14 +181,14 @@ pub extern "C" fn uk_flashlight(view: u32, event: u32, data: *mut c_void) -> i32
         FOCUS => {
             save_brightness();
             wake_lock(true);
-            apply_look(true);
+            apply_look(true, true);
         }
         DEFOCUS => {
             stop_timer();
             wake_lock(false);
             restore_brightness();
         }
-        PAINT => apply_look(false),
+        PAINT => apply_look(false, false),
         KEY if !data.is_null() => {
             let key = unsafe { *(data as *const u32) };
             let done = unsafe { (data as *mut u8).add(4) };

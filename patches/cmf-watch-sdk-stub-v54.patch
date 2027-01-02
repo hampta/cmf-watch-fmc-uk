@@ -36,16 +36,17 @@ index e0214c4..922695f 100644
  /// the stock's danger red (0xD0C4) with them. A picture with no pixel of the exact accent is left as it is, and
 diff --git a/fw/wp2-core/src/air_alert.rs b/fw/wp2-core/src/air_alert.rs
 new file mode 100644
-index 0000000..e01d821
+index 0000000..b981f73
 --- /dev/null
 +++ b/fw/wp2-core/src/air_alert.rs
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,165 @@
 +//! Повідомлення про повітряну тривогу, швидкі загрози та відбій: за ними годинник вібрує і фарбує плашку.
 +
 +#[derive(Debug, PartialEq, Clone, Copy)]
 +pub enum Alert {
-+    Raid,
++    Ballistic,
 +    Threat,
++    Raid,
 +    Clear,
 +}
 +
@@ -60,12 +61,19 @@ index 0000000..e01d821
 +    if !negated
 +        && (has("балістич")
 +            || has("балістик")
-+            || has("артобстріл")
++            || has("кинджал")
++            || has("іскандер")
++            || has("циркон")
++            || (has("швидкісн") && (has("ціл") || has("загроз") || has("курс") || has("напрям"))))
++    {
++        return Some(Alert::Ballistic);
++    }
++    if !negated
++        && (has("артобстріл")
 +            || has("ракетн")
 +            || has("крилаті ракет")
 +            || has("шахед")
 +            || has("пуски")
-+            || (has("швидкісн") && (has("ціл") || has("загроз") || has("курс") || has("напрям")))
 +            || has_word("каб")
 +            || has_word("каби")
 +            || has_word("кабів")
@@ -154,10 +162,16 @@ index 0000000..e01d821
 +        for (title, body) in [
 +            ("Тривога", "Загроза застосування балістичного озброєння"),
 +            ("Монітор", "⚠️ Швидкісна ціль на Київ"),
++            ("Повітряні Сили", "Балістика з півдня!"),
++            ("Повітряні Сили", "Пуск Кинджала!"),
++            ("Монітор", "Іскандер-М курсом на область"),
++        ] {
++            assert_eq!(check(title, body), Some(Alert::Ballistic), "{title}: {body}");
++        }
++        for (title, body) in [
 +            ("Повітряні Сили", "Пуски КАБ на Сумщину"),
 +            ("Дніпро", "Ударні БпЛА курсом на місто"),
 +            ("Канал", "Артобстріл громади"),
-+            ("Повітряні Сили", "Балістика з півдня!"),
 +        ] {
 +            assert_eq!(check(title, body), Some(Alert::Threat), "{title}: {body}");
 +        }
@@ -1571,16 +1585,16 @@ index f55e1b6..ce1cd11 100644
      }
  }
 diff --git a/fw/wp2-core/src/layout.rs b/fw/wp2-core/src/layout.rs
-index d963ea9..73afb75 100644
+index d963ea9..eb24904 100644
 --- a/fw/wp2-core/src/layout.rs
 +++ b/fw/wp2-core/src/layout.rs
 @@ -149,6 +149,9 @@ pub const STUB_MAGIC: u32 = 0x5750_3253;
  /// power state, the stack's struct _bt_gatt_ccc (bat.rs; zeroed at boot)
  pub const BAS_CCC_SIZE: u32 = 0x38;
  pub const BAS_CCC: u32 = STUB_RAM + STUB_RAM_SIZE - BAS_CCC_SIZE;
-+// fmcuk: the state of its own screens (fw/wp2-stub/src/uk.rs), between the ANCS buffer (msg.rs) and `BAS_CCC`
-+pub const UK_RAM_SIZE: u32 = 0x38;
-+pub const UK_RAM: u32 = BAS_CCC - UK_RAM_SIZE;
++// fmcuk: the state of its own screens (fw/wp2-stub/src/uk.rs), below STUB_RAM: src/program.py makes ResFbHeap end there
++pub const UK_RAM_SIZE: u32 = 0x100;
++pub const UK_RAM: u32 = STUB_RAM - UK_RAM_SIZE;
  // stub 11: 128 KiB. A budget, not a reserve: the stub allocates exactly the image from ResFbHeap, and only while the
  // loader's view is open. Stubs up to 10 take 64 KiB and refuse a bigger loader (END Invalid).
  pub const LOADER_SIZE: u32 = 0x2_0000;
@@ -1796,7 +1810,7 @@ index 2d8333b..fe267eb 100644
      style(title, LV_STYLE_TEXT_COLOR, accent(), 0);
      for (i, name) in TITLES.iter().enumerate() {
 diff --git a/fw/wp2-stub/src/accent.rs b/fw/wp2-stub/src/accent.rs
-index 436d98e..da46352 100644
+index 436d98e..c2469f0 100644
 --- a/fw/wp2-stub/src/accent.rs
 +++ b/fw/wp2-stub/src/accent.rs
 @@ -6,7 +6,7 @@
@@ -1808,17 +1822,25 @@ index 436d98e..da46352 100644
  
  use crate::stock::*;
  
-@@ -33,7 +33,8 @@ pub fn load() {
+@@ -33,8 +33,15 @@ pub fn load() {
      let mut raw = [0u8; accent::SETTING_BYTES + 1];
      let n = read_file(accent::SETTING_PATH, &mut raw);
      let saved = accent::decode_setting(&raw[..n]);
 -    ram.accent_choice = saved.choice;
-+    // no choice yet: the stock orange
-+    ram.accent_choice = if n == 0 { 1 } else { saved.choice };
-     ram.accent_custom = saved.custom.unwrap_or(0);
+-    ram.accent_custom = saved.custom.unwrap_or(0);
++    // no choice yet: default from firmware image (uk_default_accent)
++    if n == 0 {
++        let def = unsafe { core::ptr::read_volatile(&raw const crate::uk::uk_default_accent) };
++        ram.accent_choice = def[0];
++        ram.accent_custom = u16::from_le_bytes([def[2], def[3]]);
++    } else {
++        ram.accent_choice = saved.choice;
++        ram.accent_custom = saved.custom.unwrap_or(0);
++    }
      ram.accent_read = 1;
      let mut activity = [0u8; 1];
-@@ -65,7 +66,7 @@ pub fn ring(i: usize) -> u16 {
+     read_file(ACTIVITY_PATH, &mut activity);
+@@ -65,7 +72,7 @@ pub fn ring(i: usize) -> u16 {
  }
  
  pub fn rings_in_accent() -> bool {
@@ -1827,7 +1849,7 @@ index 436d98e..da46352 100644
  }
  
  /// The accent the system draws in now, and the ink on it.
-@@ -73,7 +74,8 @@ pub fn system() -> (u16, u16) {
+@@ -73,7 +80,8 @@ pub fn system() -> (u16, u16) {
      let ram = stub_ram();
      let face = Face::parse(unsafe { core::slice::from_raw_parts(FACES as *const u8, accent::PARA_SIZE) });
      let saved = Saved { choice: ram.accent_choice, custom: Some(ram.accent_custom) };
@@ -1837,7 +1859,7 @@ index 436d98e..da46352 100644
  }
  
  fn ours(color: u32) -> u32 {
-@@ -118,13 +120,7 @@ extern "C" fn picture(pixels: *mut u8, size: u32) {
+@@ -118,13 +126,7 @@ extern "C" fn picture(pixels: *mut u8, size: u32) {
          let word = |i: usize| unsafe { *node.add(i) };
          if word(8) == pixels as u32 {
              let px = unsafe { core::slice::from_raw_parts_mut(pixels, size as usize) };
@@ -1865,6 +1887,130 @@ index f546e80..4284ce6 100644
  
  macro_rules! stock {
      ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
+diff --git a/fw/wp2-stub/src/bat.rs b/fw/wp2-stub/src/bat.rs
+index 12c4fb4..16e4d60 100644
+--- a/fw/wp2-stub/src/bat.rs
++++ b/fw/wp2-stub/src/bat.rs
+@@ -256,5 +256,119 @@ pub extern "C" fn wp2_bat_report() -> i32 {
+             ram.last_hfp_bat = 0;
+         }
+     }
++    let get_status: extern "C" fn() -> i32 = unsafe { transmute(GET_CHARGE_STATUS as usize) };
++    power_tick(pct, dc5v, get_status());
+     dc5v
+ }
++
++const PROP_BRIGHTNESS: u32 = 0x1A;
++const PROP_AOD: u32 = 0x6D;
++const GET_DND: usize = 0x100E_16A1;
++const CHG_90: [u16; 6] = [80, 100, 2, 100, 260, 0];
++const CHG_100: [u16; 6] = [120, 120, 2, 120, 360, 0];
++
++fn soft_buzz(pattern: [u16; 6], strength: u32) {
++    use wp2_core::stock::{MOTOR_OURS, MOTOR_PATTERNS, MOTOR_PLAY, MOTOR_STOP, PROP_MOTOR};
++    let mut dnd = 0u32;
++    let get_dnd: extern "C" fn(*mut u32) -> i32 = unsafe { transmute(GET_DND) };
++    get_dnd(&mut dnd);
++    if dnd != 0 {
++        return;
++    }
++    crate::shade::set(PROP_MOTOR, MOTOR_STOP);
++    unsafe { ((MOTOR_PATTERNS + 12 * MOTOR_OURS) as *mut [u16; 6]).write_volatile(pattern) };
++    let play: extern "C" fn(u32, u32, u32) -> i32 = unsafe { transmute(MOTOR_PLAY as usize) };
++    play(0, wp2_core::vibration::plain(strength), MOTOR_OURS);
++}
++
++/// Трекер зарядки (ETA + мʼяка вібрація на 90%/100%).
++pub fn power_tick(pct: u8, dc5v: i32, status: i32) {
++    use crate::uk;
++    if !uk::part_on(uk::PART_POWER) {
++        return;
++    }
++    let r = uk::ram();
++    let now_ms = uk::clock_ms();
++
++    if dc5v != 0 {
++        if r.chg_start_ms == 0 {
++            r.chg_start_ms = now_ms | 1;
++            r.chg_last_ms = r.chg_start_ms;
++            r.chg_start_pct = pct;
++            r.chg_last_pct = pct;
++            r.chg_alert_flags = 0;
++        } else if pct > r.chg_last_pct {
++            r.chg_last_pct = pct;
++            r.chg_last_ms = now_ms;
++        }
++        if pct >= 90 && pct < 100 && r.chg_start_pct < 90 && (r.chg_alert_flags & 1) == 0 {
++            r.chg_alert_flags |= 1;
++            soft_buzz(CHG_90, 140);
++        }
++        if (pct == 100 || status == 4) && r.chg_start_pct < 100 && (r.chg_alert_flags & 2) == 0 {
++            r.chg_alert_flags |= 2;
++            soft_buzz(CHG_100, 160);
++        }
++    } else {
++        r.chg_start_ms = 0;
++        r.chg_alert_flags = 0;
++    }
++}
++
++/// Яскравість і AOD до затемнення: без файлу перезапуск уночі лишив би екран темним назавжди.
++const DIM_PATH: &[u8] = b"/NAND:/wp2apps/dim.cfg\0";
++
++/// Затемнення вночі (23:00–07:00) і за заряду до 20 %. Перевіряється, коли екран вмикається: тут уже можна до файлів.
++pub fn auto_dim_now() {
++    use crate::shade::{prop, set};
++    use crate::uk;
++    if !uk::part_on(uk::PART_POWER) {
++        return;
++    }
++    let r = uk::ram();
++    if r.dim_read == 0 {
++        r.dim_read = 1;
++        let mut saved = [0u8; 4];
++        if crate::stock::read_file(DIM_PATH, &mut saved) == 4 && saved[3] == b'D' {
++            r.dim_saved_bri = u16::from_le_bytes([saved[0], saved[1]]);
++            r.dim_saved_aod = saved[2];
++            r.dim_active = 1;
++        }
++    }
++    if r.flash_prev_saved != 0 {
++        return;
++    }
++    let number: fn(u32) -> i32 = |f| unsafe { transmute::<usize, extern "C" fn() -> i32>(f as usize)() };
++    let (pct, powered) = (number(GET_BATTERY_CAP).clamp(0, 100), number(GET_DC5V_STATUS) != 0);
++    let mut t = [0u8; 16];
++    let get_time: extern "C" fn(*mut u8) = unsafe { transmute(wp2_core::stock::RTC_GET_TIME as usize) };
++    get_time(t.as_mut_ptr());
++    let night = u16::from_le_bytes([t[6], t[7]]) >= 2024 && (t[2] >= 23 || t[2] < 7);
++    let low = !powered && (1..20).contains(&pct);
++
++    if r.dim_active == 0 && r.dim_override == 0 && (night || low) {
++        r.dim_saved_bri = prop(PROP_BRIGHTNESS) as u16;
++        r.dim_saved_aod = prop(PROP_AOD) as u8;
++        let [low, high] = r.dim_saved_bri.to_le_bytes();
++        crate::stock::write_file(DIM_PATH, &[low, high, r.dim_saved_aod, b'D']);
++        set(PROP_BRIGHTNESS, 0);
++        set(PROP_AOD, 0);
++        r.dim_active = 1;
++    } else if !night && (powered || pct >= 25) {
++        if r.dim_active != 0 {
++            set(PROP_BRIGHTNESS, r.dim_saved_bri.into());
++            set(PROP_AOD, r.dim_saved_aod.into());
++            wp2_core::fs::unlink(DIM_PATH);
++        }
++        (r.dim_active, r.dim_override) = (0, 0);
++    }
++}
++
++/// Яскравість чи AOD змінили самі: до ранку більше не затемнювати.
++pub fn dim_taken() {
++    let r = crate::uk::ram();
++    if r.dim_active != 0 {
++        (r.dim_active, r.dim_override) = (0, 1);
++        wp2_core::fs::unlink(DIM_PATH);
++    }
++}
 diff --git a/fw/wp2-stub/src/ble.rs b/fw/wp2-stub/src/ble.rs
 index d04cadf..0fecf20 100644
 --- a/fw/wp2-stub/src/ble.rs
@@ -1939,10 +2085,37 @@ index bf8ac68..71a8e23 100644
  
  type Obj = *mut u8;
 diff --git a/fw/wp2-stub/src/charge.rs b/fw/wp2-stub/src/charge.rs
-index 54f853c..4681373 100644
+index 54f853c..2a82713 100644
 --- a/fw/wp2-stub/src/charge.rs
 +++ b/fw/wp2-stub/src/charge.rs
-@@ -130,13 +130,12 @@ fn refresh(o: Obj) {
+@@ -8,7 +8,7 @@ use core::ffi::c_void;
+ use core::mem::{size_of, transmute};
+ 
+ use crate::activity::{arc, at, text, INDICATOR, LV_STYLE_ARC_ROUNDED};
+-use crate::font::{DIGITS, ICONS36, TEXT28};
++use crate::font::{DIGITS, ICONS36, TEXT24, TEXT28};
+ use crate::shade::*;
+ use crate::stock::*;
+ 
+@@ -38,6 +38,7 @@ const HOUR: i32 = 3;
+ const MINUTE: i32 = 4;
+ const DAY: i32 = 5;
+ const MONTH: i32 = 6;
++const ETA: i32 = 7;
+ 
+ #[repr(C)]
+ struct State {
+@@ -96,7 +97,8 @@ fn layout(o: Obj) {
+     text(o, &DIGITS, b"00\0", (233, 302), WHITE);
+     text(o, &TEXT28, b"\0", (104, 233), GREY);
+     text(o, &TEXT28, b"\0", (362, 233), GREY);
+-    for i in BOLT..=MONTH {
++    text(o, &TEXT24, b"\0", (233, 384), GREY);
++    for i in BOLT..=ETA {
+         animate(child(o, i), set_text_opa, 0, 255);
+     }
+     animate(ring, light, 0, 255);
+@@ -130,13 +132,57 @@ fn refresh(o: Obj) {
          let [a, b] = digits(v);
          set_text(child(o, i), &[a, b, 0]);
      }
@@ -1953,6 +2126,51 @@ index 54f853c..4681373 100644
 +    let ([a, b], name) = (digits(day), WEEKDAYS[usize::from(weekday % 7)].as_bytes());
 +    set_text(child(o, DAY), &[a, b, b' ', name[0], name[1], name[2], name[3], 0][usize::from(day < 10)..]);
 +    set_text(child(o, MONTH), MONTHS[usize::from(month.wrapping_sub(1) % 12)].as_bytes());
++    if crate::uk::part_on(crate::uk::PART_POWER) {
++        let r = crate::uk::ram();
++        if percent >= 100 {
++            set_text(child(o, ETA), "Заряджено\0".as_bytes());
++        } else if r.chg_start_ms != 0 && r.chg_last_pct > r.chg_start_pct && r.chg_last_ms > r.chg_start_ms {
++            let dp = u64::from(r.chg_last_pct - r.chg_start_pct);
++            let dt = r.chg_last_ms - r.chg_start_ms;
++            let eta_min = ((u64::from(100 - percent) * dt) / dp + 59_999) / 60_000;
++            let mins = eta_min.clamp(1, 240) as u32;
++            let mut buf = [0u8; 24];
++            let mut at = 0usize;
++            buf[at] = b'~';
++            at += 1;
++            if mins >= 60 {
++                let h = mins / 60;
++                let m = mins % 60;
++                buf[at] = b'0' + (h as u8).min(9);
++                at += 1;
++                let h_suf = "г \0".as_bytes();
++                buf[at..at + h_suf.len() - 1].copy_from_slice(&h_suf[..h_suf.len() - 1]);
++                at += h_suf.len() - 1;
++                let md = digits(m as u8);
++                buf[at..at + 2].copy_from_slice(&md);
++                at += 2;
++            } else {
++                if mins >= 100 {
++                    buf[at] = b'0' + (mins / 100) as u8;
++                    at += 1;
++                }
++                if mins >= 10 {
++                    buf[at] = b'0' + ((mins / 10) % 10) as u8;
++                    at += 1;
++                }
++                buf[at] = b'0' + (mins % 10) as u8;
++                at += 1;
++            }
++            let tail = " хв\0".as_bytes();
++            buf[at..at + tail.len()].copy_from_slice(tail);
++            set_text(child(o, ETA), &buf[..at + tail.len()]);
++        } else {
++            set_text(child(o, ETA), "Заряджається…\0".as_bytes());
++        }
++    } else {
++        set_text(child(o, ETA), b"\0");
++    }
  }
  
 -const WEEKDAYS: [[u8; 3]; 7] = [*b"Sun", *b"Mon", *b"Tue", *b"Wed", *b"Thu", *b"Fri", *b"Sat"];
@@ -2109,7 +2327,7 @@ index 6b4ae77..e77fb1c 100644
  static SMALL_MAPS: [Map; 1] = [map(0xE100, 11, 1)];
  static BIG_MAPS: [Map; 1] = [map(0xE200, 4, 1)];
 diff --git a/fw/wp2-stub/src/key.rs b/fw/wp2-stub/src/key.rs
-index 575b2dd..873bef6 100644
+index 575b2dd..afafc4c 100644
 --- a/fw/wp2-stub/src/key.rs
 +++ b/fw/wp2-stub/src/key.rs
 @@ -21,6 +21,10 @@ const LOADER_VIEW: u32 = 0xF0;
@@ -2132,7 +2350,7 @@ index 575b2dd..873bef6 100644
      if key == KEY_CROWN_PRESS {
          let ram = stub_ram();
          let tick: extern "C" fn() -> u64 = unsafe { transmute(SYS_CLOCK_TICK_GET as usize) };
-@@ -46,18 +52,38 @@ pub extern "C" fn wp2_key(view: u32, key: u32) -> u32 {
+@@ -46,18 +52,40 @@ pub extern "C" fn wp2_key(view: u32, key: u32) -> u32 {
                  Some(0) => _ = open(FLASHLIGHT_VIEW, 0),
                  Some(1) => play_pause(),
                  Some(2) => do_not_disturb(),
@@ -2147,7 +2365,9 @@ index 575b2dd..873bef6 100644
 +                        _ = open(MESSAGES_VIEW, 0);
 +                    }
 +                }
-+                Some(6) if crate::uk::part_on(crate::uk::PART_LOCK) => _ = open(TIMER_VIEW, 0),
++                Some(6) if crate::uk::part_on(crate::uk::PART_LOCK) || crate::uk::part_on(crate::uk::PART_BG_TIMER) => {
++                    _ = open(TIMER_VIEW, 0);
++                }
 +                Some(_) => return 0,
              }
              // an action without a screen: the app list the first press opened gives way to the face again
@@ -2202,39 +2422,6 @@ index 5924647..d01d700 100644
      ram.magic = wp2_core::layout::STUB_MAGIC;
      ram.running_slot = 0xFF;
      ram.face_app = wp2_core::layout::NO_FACE;
-diff --git a/fw/wp2-stub/src/msg.rs b/fw/wp2-stub/src/msg.rs
-index 15b7e5d..171ae6d 100644
---- a/fw/wp2-stub/src/msg.rs
-+++ b/fw/wp2-stub/src/msg.rs
-@@ -2,15 +2,15 @@
- // and iOS ANCS multi-packet reassembly + request-length optimization.
- 
- use core::mem::transmute;
--use wp2_core::layout::{BAS_CCC, STUB_RAM};
-+use wp2_core::layout::{STUB_RAM, UK_RAM};
- use wp2_core::stock::SYS_CLOCK_TICK_GET;
- 
- // Placed right after the 0xE00-byte StubRam ceiling inside the 4 KiB reservation (0x3871_EEC0..0x3871_FEC0):
--// StubRam is asserted <= 0xE00 bytes, so it never overlaps StubRam; bat.rs has the 0x38 bytes after it.
-+// StubRam is asserted <= 0xE00 bytes, so it never overlaps StubRam; uk.rs and bat.rs have 0x38 bytes each after it.
- // The longest answer: 5 + app id (3 + n) + title (3 + 60) + subtitle 3 + text (3 + 182) + size (3 + 3) + date (3 + 15)
--// = 283 + n bytes, so app ids up to 157 bytes fit.
-+// = 283 + n bytes, so app ids up to 101 bytes fit.
- const ANCS_REASM_ADDR: u32 = STUB_RAM + 0xE00;
--const ANCS_REASM_CAP: usize = 440;
-+const ANCS_REASM_CAP: usize = 384;
- const ANCS_REASM_MAGIC: u32 = 0x414E_4353; // "ANCS"
- const ANCS_STATE_ADDR: u32 = 0x3804_55F4;
- const ANCS_WRITE_CP: u32 = 0x1005_3599;
-@@ -26,7 +26,7 @@ struct AncsReasm {
-     buf: [u8; ANCS_REASM_CAP],
- }
- 
--const _: () = assert!(core::mem::size_of::<AncsReasm>() as u32 <= BAS_CCC - ANCS_REASM_ADDR);
-+const _: () = assert!(core::mem::size_of::<AncsReasm>() as u32 <= UK_RAM - ANCS_REASM_ADDR);
- 
- fn copy_utf8_safe(dst: *mut u8, src: *const u8, len: usize, max_bytes: usize) -> *mut u8 {
-     let mut n = if len > max_bytes { max_bytes } else { len };
 diff --git a/fw/wp2-stub/src/music.rs b/fw/wp2-stub/src/music.rs
 index dff308a..d13b510 100644
 --- a/fw/wp2-stub/src/music.rs
@@ -2446,20 +2633,38 @@ index 1711fa6..87e6d82 100644
  }
  
 diff --git a/fw/wp2-stub/src/shade.rs b/fw/wp2-stub/src/shade.rs
-index e3fca5c..7ee7d86 100644
+index e3fca5c..6e39d55 100644
 --- a/fw/wp2-stub/src/shade.rs
 +++ b/fw/wp2-stub/src/shade.rs
-@@ -30,6 +30,9 @@ const PROP_BRIGHTNESS: u32 = 0x1A; // 0..=4, bit 8 = automatic
+@@ -22,6 +22,7 @@ pub const PAINT: u32 = 5;
+ const FLASHLIGHT_VIEW: u32 = 0x86;
+ const FIND_PHONE_VIEW: u32 = 0x43;
+ const SETTINGS_VIEW: u32 = 0x44;
++const TIMER_VIEW: u32 = 0x61;
+ /// the stock's "turn on?" view; its argument ASK_ECO asks for power saving
+ const ASK_VIEW: u32 = 0x98;
+ 
+@@ -30,6 +31,11 @@ const PROP_BRIGHTNESS: u32 = 0x1A; // 0..=4, bit 8 = automatic
  const PROP_DND_NOW: u32 = 0x09;
  const AUTO: u32 = 0x100;
  const LEVELS: u32 = 5;
-+const CAFFEINE_LOCK: u32 = 0xF5; // id у sys_wake_lock: 0xF0..0xF4 уже зайняті, а від 293 годинник перезавантажується
++const CAFFEINE_LOCK: u32 = crate::uk::WAKE_CAFFEINE;
++const DEFOCUS: u32 = 8;
++const EV_PRESSED: u32 = 1;
 +const LONG_PRESSED: u32 = 5;
 +const TIMER_USER_DATA: usize = 12;
  
  pub const CHECKED: u32 = 1;
  pub const PRESSED: u32 = 0x20;
-@@ -79,6 +82,9 @@ macro_rules! stock {
+@@ -71,6 +77,7 @@ const FIND: usize = 3;
+ const AOD: usize = 4;
+ const SETTINGS: usize = 5;
+ const BATTERY_TAP: usize = 6;
++const TIME_TAP: usize = 7;
+ 
+ macro_rules! stock {
+     ($addr:expr, fn($($t:ty),*) $(-> $r:ty)?) => {
+@@ -79,6 +86,9 @@ macro_rules! stock {
  }
  pub(crate) use stock;
  
@@ -2469,7 +2674,7 @@ index e3fca5c..7ee7d86 100644
  pub fn style(o: Obj, prop: u32, value: u32, state: u32) {
      stock!(LV_OBJ_SET_LOCAL_STYLE_PROP, fn(Obj, u32, u32, u32))(o, prop, value, state)
  }
-@@ -87,6 +93,7 @@ pub fn child(o: Obj, i: i32) -> Obj {
+@@ -87,6 +97,7 @@ pub fn child(o: Obj, i: i32) -> Obj {
      stock!(LV_OBJ_GET_CHILD, fn(Obj, i32) -> Obj)(o, i)
  }
  
@@ -2477,7 +2682,7 @@ index e3fca5c..7ee7d86 100644
  pub fn align(o: Obj, to: u32, x: i32, y: i32) {
      stock!(LV_OBJ_ALIGN, fn(Obj, u32, i32, i32))(o, to, x, y)
  }
-@@ -160,6 +167,7 @@ pub extern "C" fn set_text_opa(o: Obj, v: i32) {
+@@ -160,6 +171,7 @@ pub extern "C" fn set_text_opa(o: Obj, v: i32) {
  }
  
  /// A filled box that takes no touch.
@@ -2485,7 +2690,7 @@ index e3fca5c..7ee7d86 100644
  pub fn boxed(parent: Obj, w: i32, h: i32, radius: u32, color: u32) -> Obj {
      let o = stock!(LV_OBJ_CREATE, fn(Obj) -> Obj)(parent);
      stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(o, SCROLLABLE | CLICKABLE);
-@@ -170,6 +178,7 @@ pub fn boxed(parent: Obj, w: i32, h: i32, radius: u32, color: u32) -> Obj {
+@@ -170,6 +182,7 @@ pub fn boxed(parent: Obj, w: i32, h: i32, radius: u32, color: u32) -> Obj {
      o
  }
  
@@ -2493,7 +2698,7 @@ index e3fca5c..7ee7d86 100644
  pub fn label(parent: Obj, font: &'static Font, text: &[u8]) -> Obj {
      let o = stock!(LV_LABEL_CREATE, fn(Obj) -> Obj)(parent);
      style(o, LV_STYLE_TEXT_FONT, font as *const Font as u32, 0);
-@@ -178,6 +187,7 @@ pub fn label(parent: Obj, font: &'static Font, text: &[u8]) -> Obj {
+@@ -178,6 +191,7 @@ pub fn label(parent: Obj, font: &'static Font, text: &[u8]) -> Obj {
  }
  
  /// `clicked` gets a tap on `o`, with `user_data`.
@@ -2501,11 +2706,39 @@ index e3fca5c..7ee7d86 100644
  pub fn on_click(o: Obj, clicked: extern "C" fn(*mut u8), user_data: usize) {
      stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(o, CLICKABLE);
      stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, usize) -> *mut u8)(o, clicked, CLICKED, user_data);
-@@ -255,6 +265,11 @@ fn layout(scr: Obj) -> Obj {
+@@ -219,9 +233,14 @@ pub extern "C" fn wp2_shade(view_id: u32, msg: u32, data: *mut c_void) -> i32 {
+             refresh(ram.shade as Obj);
+             if msg == FOCUS {
+                 ask_frame(view_id);
++                sync_shade_timer();
+             }
+         }
++        DEFOCUS if ram.shade != 0 => {
++            stop_shade_timer();
++        }
+         DELETE if ram.shade != 0 => {
++            stop_shade_timer();
+             stock!(LV_OBJ_DEL, fn(Obj))(ram.shade as Obj);
+             ram.shade = 0;
+         }
+@@ -235,6 +254,9 @@ fn layout(scr: Obj) -> Obj {
+     let time = label(root, &TEXT32, b"00:00\0");
+     style(time, LV_STYLE_TEXT_COLOR, ON_SURFACE, 0);
+     align(time, TOP_MID, 0, 14);
++    if crate::uk::part_on(crate::uk::PART_BG_TIMER) {
++        on_click(time, tapped, TIME_TAP);
++    }
+ 
+     let pill = boxed(root, 140, 48, 24, SURFACE_LOW);
+     align(pill, TOP_MID, 0, 62);
+@@ -255,6 +277,14 @@ fn layout(scr: Obj) -> Obj {
          // U+E000 + i in UTF-8
          align(label(tile, &ICONS44, &[0xEE, 0x80, 0x80 + i as u8, 0]), CENTER, 0, 0);
          on_click(tile, tapped, i as usize);
 +        if i as usize == AOD {
++            stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, usize) -> *mut u8)(
++                tile, aod_pressed, EV_PRESSED, 0,
++            );
 +            stock!(LV_OBJ_ADD_EVENT_CB, fn(Obj, extern "C" fn(*mut u8), u32, usize) -> *mut u8)(
 +                tile, aod_long_pressed, LONG_PRESSED, 0,
 +            );
@@ -2513,7 +2746,7 @@ index e3fca5c..7ee7d86 100644
      }
      for i in BATTERY..LINE {
          let o = child(root, i);
-@@ -269,7 +284,7 @@ fn layout(scr: Obj) -> Obj {
+@@ -269,7 +299,7 @@ fn layout(scr: Obj) -> Obj {
  
      let line = label(root, &TEXT24, b"\0");
      stock!(LV_LABEL_SET_LONG_MODE, fn(Obj, u32))(line, LABEL_DOT);
@@ -2522,15 +2755,32 @@ index e3fca5c..7ee7d86 100644
      style(line, LV_STYLE_TEXT_ALIGN, 2, 0);
      style(line, LV_STYLE_TEXT_COLOR, ON_SURFACE_VARIANT, 0);
      align(line, TOP_MID, 0, 344);
-@@ -291,7 +306,30 @@ fn refresh(root: Obj) {
+@@ -291,7 +321,87 @@ fn refresh(root: Obj) {
      let hour = if twelve { (t[2] + 11) % 12 + 1 } else { t[2] };
      let (h, m) = (digits(hour), digits(t[1]));
      set_text(child(root, TIME), &[h[0], h[1], b':', m[0], m[1], 0][(twelve && hour < 10) as usize..]);
 -    set_text(child(root, LINE), if prop(PROP_CONNECTED) & 0xFF != 0 { b"Phone connected\0" } else { b"Phone not connected\0" });
 +    let mut status = if prop(PROP_CONNECTED) & 0xFF != 0 { b"\0".as_slice() } else { "Телефон не підключено\0".as_bytes() };
 +    let r = crate::uk::ram();
-+    let mut caf_buf = [0u8; 40];
-+    if r.caffeine_mins != 0 {
++    let mut buf = [0u8; 40];
++    let left_sec = if crate::uk::part_on(crate::uk::PART_BG_TIMER) { crate::uk::timer_left_sec() } else { 0 };
++    if left_sec != 0 {
++        let prefix = "Таймер: ".as_bytes();
++        buf[..prefix.len()].copy_from_slice(prefix);
++        let mut at = prefix.len();
++        let h = left_sec / 3600;
++        let m = (left_sec % 3600) / 60;
++        let s = left_sec % 60;
++        if h != 0 {
++            buf[at] = b'0' + (h as u8).min(9);
++            buf[at + 1] = b':';
++            at += 2;
++        }
++        let md = digits(m as u8);
++        let sd = digits(s as u8);
++        buf[at..at + 6].copy_from_slice(&[md[0], md[1], b':', sd[0], sd[1], 0]);
++        status = &buf[..at + 6];
++    } else if r.caffeine_mins != 0 {
 +        let now = stock!(SYS_CLOCK_TICK_GET, fn() -> u64)();
 +        if now >= r.caffeine_end {
 +            stop_caffeine();
@@ -2538,23 +2788,63 @@ index e3fca5c..7ee7d86 100644
 +            let left_min = ((r.caffeine_end - now + 59_999) / 60_000) as u8;
 +            let prefix = "Не гасити: ще ".as_bytes();
 +            let suffix = " хв\0".as_bytes();
-+            caf_buf[..prefix.len()].copy_from_slice(prefix);
++            buf[..prefix.len()].copy_from_slice(prefix);
 +            let mut at = prefix.len();
 +            if left_min >= 10 {
-+                caf_buf[at] = b'0' + left_min / 10;
++                buf[at] = b'0' + left_min / 10;
 +                at += 1;
 +            }
-+            caf_buf[at] = b'0' + left_min % 10;
++            buf[at] = b'0' + left_min % 10;
 +            at += 1;
-+            caf_buf[at..at + suffix.len()].copy_from_slice(suffix);
-+            status = &caf_buf[..at + suffix.len()];
++            buf[at..at + suffix.len()].copy_from_slice(suffix);
++            status = &buf[..at + suffix.len()];
 +        }
++    } else if r.dim_active != 0 && crate::uk::part_on(crate::uk::PART_POWER) {
++        let pct = prop(PROP_BATTERY) as u8;
++        status = if pct > 0 && pct < 20 {
++            "Економія (<20%)\0".as_bytes()
++        } else {
++            "Нічний режим\0".as_bytes()
++        };
 +    }
 +    set_text(child(root, LINE), status);
++}
++
++fn stop_shade_timer() {
++    let t = core::mem::replace(&mut crate::uk::ram().shade_timer, 0) as *mut u8;
++    if !t.is_null() {
++        stock!(LV_TIMER_DEL, fn(*mut u8))(t);
++    }
++}
++
++fn sync_shade_timer() {
++    if crate::uk::part_on(crate::uk::PART_BG_TIMER) && crate::uk::ram().timer_end_ms != 0 {
++        if crate::uk::ram().shade_timer == 0 {
++            crate::uk::ram().shade_timer = stock!(LV_TIMER_CREATE, fn(extern "C" fn(*mut u8), u32, usize) -> *mut u8)(
++                shade_tick,
++                1000,
++                0,
++            ) as u32;
++        }
++    } else {
++        stop_shade_timer();
++    }
++}
++
++extern "C" fn shade_tick(_timer: *mut u8) {
++    let root = stub_ram().shade as Obj;
++    if root.is_null() {
++        stop_shade_timer();
++        return;
++    }
++    if crate::uk::ram().timer_end_ms == 0 {
++        stop_shade_timer();
++    }
++    refresh(root);
  }
  
  /// The tiles and the battery.
-@@ -304,7 +342,7 @@ fn states(root: Obj) {
+@@ -304,7 +414,7 @@ fn states(root: Obj) {
      }
      let tile = |i: usize| child(root, TILES + i as i32);
      set_state(tile(DND), CHECKED, prop(PROP_DND_NOW) != 0);
@@ -2563,7 +2853,7 @@ index e3fca5c..7ee7d86 100644
      let connected = prop(PROP_CONNECTED) & 0xFF != 0;
      style(tile(FIND), LV_STYLE_TEXT_COLOR, if connected { ON_SURFACE } else { DISABLED }, 0);
      // automatic: no level, the whole tile in the accent
-@@ -328,37 +366,114 @@ fn states(root: Obj) {
+@@ -328,37 +438,122 @@ fn states(root: Obj) {
      set_text(child(pill, 1), &text[if percent == 100 { 0 } else if percent > 9 { 1 } else { 2 }..]);
  }
  
@@ -2594,6 +2884,10 @@ index e3fca5c..7ee7d86 100644
 +    if !root.is_null() {
 +        refresh(root);
 +    }
++}
++
++extern "C" fn aod_pressed(_e: *mut u8) {
++    crate::uk::ram().long_handled = 0;
 +}
 +
 +extern "C" fn aod_long_pressed(_e: *mut u8) {
@@ -2642,6 +2936,7 @@ index e3fca5c..7ee7d86 100644
 +    let said: &[u8] = match id {
          BRIGHTNESS => {
              // as the stock's tile: up a level, then automatic, then the lowest
++            crate::bat::dim_taken();
              let level = prop(PROP_BRIGHTNESS);
              let next = if level & AUTO != 0 { 0 } else if level & 0xFF >= LEVELS - 1 { level & 0xFF | AUTO } else { (level & 0xFF) + 1 };
              set(PROP_BRIGHTNESS, next);
@@ -2659,6 +2954,7 @@ index e3fca5c..7ee7d86 100644
 -            let on = prop(PROP_AOD) == 0;
 -            set(PROP_AOD, if on { 2 } else { 0 });
 -            if on { b"Always-on is on\0" } else { b"Always-on is off\0" }
++            crate::bat::dim_taken();
 +            let cur = prop(PROP_AOD);
 +            let r = crate::uk::ram();
 +            if cur != 0 {
@@ -2671,6 +2967,8 @@ index e3fca5c..7ee7d86 100644
 +                "Екран не гасне\0".as_bytes()
 +            }
          }
++        TIME_TAP if over => "Завершіть тренування\0".as_bytes(),
++        TIME_TAP => return open(TIMER_VIEW, 0),
          BATTERY_TAP if prop(PROP_ECO) != 0 => {
              set(PROP_ECO, 0);
 -            b"Power saving is off\0"
@@ -2688,20 +2986,20 @@ index e3fca5c..7ee7d86 100644
      };
 diff --git a/fw/wp2-stub/src/uk.rs b/fw/wp2-stub/src/uk.rs
 new file mode 100644
-index 0000000..e353f42
+index 0000000..cd6ac44
 --- /dev/null
 +++ b/fw/wp2-stub/src/uk.rs
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,222 @@
 +//! Спільний стан і бітова маска вибраних частин прошивки `fmcuk`.
 +//!
 +//! `fmcuk-wp2-stub` виконується з флешу (XIP) без `.data`/`.bss`, тому змінний стан лежить
-+//! в окремих 56 байтах `UK_RAM`. Під час запуску їх очищує `reset`: після перезапуску пам'ять зберігає
++//! в окремих 256 байтах `UK_RAM`. Під час запуску їх очищує `reset`: після перезапуску пам'ять зберігає
 +//! старий вміст, а покажчики з нього вже нікуди не ведуть.
 +
 +use core::mem::transmute;
 +use core::ptr::{null_mut, read_volatile, write_bytes};
 +use wp2_core::layout::{UK_RAM, UK_RAM_SIZE};
-+use wp2_core::stock::LV_INDEV_GET_NEXT;
++use wp2_core::stock::{CLOCK_MS, LV_INDEV_GET_NEXT, MOTOR_PLAY, MOTOR_STOP, PROP_MOTOR, SYS_CLOCK_TICK_GET, UX2SYS_SET_LEN};
 +
 +pub const PART_MESSAGES: u32 = 1 << 0;
 +pub const PART_ALERT: u32 = 1 << 1;
@@ -2721,27 +3019,71 @@ index 0000000..e353f42
 +pub const PART_MONDAY: u32 = 1 << 15;
 +pub const PART_EMOJI: u32 = 1 << 16;
 +pub const PART_LOADER: u32 = 1 << 17;
++pub const PART_BG_TIMER: u32 = 1 << 18;
++pub const PART_POWER: u32 = 1 << 19;
++pub const PART_WEEKDAYS: u32 = 1 << 20;
++pub const PART_ALERT_SOUND: u32 = 1 << 21;
 +
 +/// Маску перезаписує `src/program.py` (`Stub.without`) без перекомпіляції Rust.
 +#[unsafe(no_mangle)]
 +#[used]
 +pub static uk_chosen: u32 = 0xFFFF_FFFF;
 +
++/// Колір за замовчуванням, коли немає `/NAND:/wp2apps/accent.cfg`:
++/// `[0]` choice (0=face, 1..=8=COLORS, 0x80=custom), `[1]=0`, `[2..4]` custom RGB565 LE.
++#[unsafe(no_mangle)]
++#[used]
++pub static uk_default_accent: [u8; 4] = [1, 0, 0, 0];
++
++/// Звук тривоги за замовчуванням, коли немає `/NAND:/wp2apps/asnd.cfg`:
++/// `[0]` triggers bitmask (bit0=Ballistic, bit1=Threat, bit2=Raid, bit3=Clear)
++/// `[1]` when mode (0=Off, 1=Always, 2=Night 23-07, 3=NoDND, 4=NightOrOffWrist)
++/// `[2]` volume (1=Low, 2=Med, 3=High)
++/// `[3]` 0
++#[unsafe(no_mangle)]
++#[used]
++pub static uk_default_sound: [u8; 4] = [0x03, 2, 2, 0];
++
 +#[inline(never)]
 +pub fn part_on(bit: u32) -> bool {
 +    unsafe { read_volatile(&raw const uk_chosen) & bit != 0 }
 +}
 +
++/// Номери в sys_wake_lock. Від 293 годинник перезавантажується (_USER_LOCK_ID_MAX), номери екранів закінчуються на 0xED,
++/// 0xF0..0xF4 зайняла FMC.
++pub const WAKE_SOUND: u32 = 0xEE;
++pub const WAKE_TIMER: u32 = 0xEF;
++pub const WAKE_CAFFEINE: u32 = 0xF5;
++
 +#[repr(C)]
 +pub struct UkRam {
 +    pub caffeine_end: u64,
++    pub buzz_until: u64,
++    pub timer_end_ms: u64,
++    pub chg_start_ms: u64,
++    pub chg_last_ms: u64,
 +    pub caffeine_timer: u32,
++    pub shade_timer: u32,
 +    pub flash_timer: u32,
 +    pub flash_root: u32,
 +    pub flash_hint: u32,
 +    pub history: u32,
++    pub timer_light_ms: u32,
++    pub timer_total_sec: u32,
++    pub timer_root: u32,
++    pub timer_lv: u32,
++    pub snd_handle: u32,
++    pub snd_stream: u32,
++    pub snd_timer: u32,
++    pub snd_sample: u32,
++    pub snd_total: u32,
++    pub snd_phase: u32,
++    pub snd_overlay: u32,
++    pub snd_row: u32,
 +    pub flash_prev: u16,
 +    pub hue: u16,
++    pub timer_preset_min: u16,
++    pub dim_saved_bri: u16,
 +    pub saved_aod: u8,
 +    pub caffeine_mins: u8,
 +    pub long_handled: u8,
@@ -2751,6 +3093,18 @@ index 0000000..e353f42
 +    pub flash_prev_saved: u8,
 +    pub overlay: u8,
 +    pub hue_mode: u8,
++    pub timer_ringing: u8,
++    pub chg_start_pct: u8,
++    pub chg_last_pct: u8,
++    pub chg_alert_flags: u8,
++    pub dim_active: u8,
++    pub dim_override: u8,
++    pub dim_saved_aod: u8,
++    /// чи вже читали dim.cfg після запуску
++    pub dim_read: u8,
++    pub snd_kind: u8,
++    pub snd_stop: u8,
++    pub snd_cfg: [u8; 4],
 +}
 +
 +const _: () = assert!(core::mem::size_of::<UkRam>() <= UK_RAM_SIZE as usize);
@@ -2764,6 +3118,7 @@ index 0000000..e353f42
 +    let ram = ram();
 +    ram.flash_level = 4; // найяскравіше
 +    ram.hue = 18; // близько до помаранчевого
++    ram.timer_preset_min = 5;
 +}
 +
 +const POINTER: u8 = 1; // lv_indev_drv_t.type
@@ -2783,6 +3138,52 @@ index 0000000..e353f42
 +            }
 +        }
 +        device = next(device);
++    }
++}
++
++pub fn tick_ms() -> u64 {
++    let f: extern "C" fn() -> u64 = unsafe { transmute(SYS_CLOCK_TICK_GET as usize) };
++    f()
++}
++
++pub fn clock_ms() -> u64 {
++    let f: extern "C" fn() -> u64 = unsafe { transmute(CLOCK_MS as usize) };
++    f()
++}
++
++pub fn timer_left_sec() -> u32 {
++    let end = ram().timer_end_ms;
++    if end == 0 {
++        return 0;
++    }
++    let now = clock_ms();
++    if end <= now {
++        0
++    } else {
++        (((end - now) + 999) / 1000) as u32
++    }
++}
++
++pub fn note_buzz(duration_ms: u16) {
++    ram().buzz_until = tick_ms().saturating_add(u64::from(duration_ms));
++}
++
++pub fn stop_motor() -> bool {
++    let r = ram();
++    let until = core::mem::replace(&mut r.buzz_until, 0);
++    r.timer_ringing = 0;
++    let snd_active = r.snd_handle != 0;
++    if snd_active {
++        r.snd_stop = 1;
++    }
++    if until != 0 && tick_ms() < until {
++        let set: extern "C" fn(u32, *const u32, u32) -> i32 = unsafe { transmute(UX2SYS_SET_LEN as usize) };
++        set(PROP_MOTOR, &MOTOR_STOP, 4);
++        let play: extern "C" fn(u32, u32, u32) -> i32 = unsafe { transmute(MOTOR_PLAY as usize) };
++        play(0, 0, MOTOR_STOP);
++        true
++    } else {
++        snd_active
 +    }
 +}
 +
@@ -2846,4 +3247,16 @@ index 3df61da..899f0c6 100644
 +pub const FORMAT_SIZE: usize = 36;
  const CUSTOM: u32 = 3;
  const LEVEL: [u32; 5] = [0, 1, 3, 0, OFF];
+ 
+diff --git a/fw/wp2-stub/src/wfproc.rs b/fw/wp2-stub/src/wfproc.rs
+index 948175c..91b7ae3 100644
+--- a/fw/wp2-stub/src/wfproc.rs
++++ b/fw/wp2-stub/src/wfproc.rs
+@@ -409,6 +409,7 @@ pub extern "C" fn wp2_wake() -> u32 {
+     ram.wakes = ram.wakes.wrapping_add(1);
+     ram.aod = 0;
+     crate::notes::archive(ram);
++    crate::bat::auto_dim_now();
+     r
+ }
  
