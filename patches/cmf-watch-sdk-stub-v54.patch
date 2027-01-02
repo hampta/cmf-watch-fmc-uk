@@ -207,10 +207,10 @@ index 0000000..b981f73
 +}
 diff --git a/fw/wp2-core/src/dial.rs b/fw/wp2-core/src/dial.rs
 new file mode 100644
-index 0000000..e3cdb09
+index 0000000..58954ff
 --- /dev/null
 +++ b/fw/wp2-core/src/dial.rs
-@@ -0,0 +1,757 @@
+@@ -0,0 +1,896 @@
 +//! Сповіщення на круглому екрані: смуги від краю до краю, барабан зі співрозмовниками і хто що написав.
 +
 +use crate::emoji;
@@ -258,28 +258,142 @@ index 0000000..e3cdb09
 +    blend(0, color, part)
 +}
 +
++/// Швидке заповнення рядка 32-бітними записами (2× менше транзакцій у PSRAM на Cortex-M33).
++#[inline]
++fn fill_u16(slice: &mut [u16], color: u16) {
++    let (head, mid, tail) = unsafe { slice.align_to_mut::<u32>() };
++    for p in head {
++        *p = color;
++    }
++    let pair = u32::from(color) | (u32::from(color) << 16);
++    mid.fill(pair);
++    for p in tail {
++        *p = color;
++    }
++}
++
++const fn const_isqrt(n: u32) -> u32 {
++    let mut x = n;
++    let mut res = 0u32;
++    let mut bit = 1u32 << 30;
++    while bit > x {
++        bit >>= 2;
++    }
++    while bit != 0 {
++        if x >= res + bit {
++            x -= res + bit;
++            res = (res >> 1) + bit;
++        } else {
++            res >>= 1;
++        }
++        bit >>= 2;
++    }
++    res
++}
++
++/// Половина хорди круга радіуса `RADIUS` у частках пікселя для рядків на відстані `k` від середини.
++const CHORD: [u16; SIDE / 2] = {
++    let mut table = [0u16; SIDE / 2];
++    let r = RADIUS as u32;
++    let r_sq = r * r;
++    let mut k = 0usize;
++    while k < SIDE / 2 {
++        let dy = (k as u32) * ONE as u32 + (ONE as u32) / 2;
++        if dy < r {
++            table[k] = const_isqrt(r_sq - dy * dy) as u16;
++        }
++        k += 1;
++    }
++    table
++};
++
++/// Верхня межа правого краю (виключно) усіх пікселів, які `band` може зачепити в рядку `y`.
++#[inline]
++fn chord_bound(y: i32) -> usize {
++    let half = (SIDE / 2) as i32;
++    let k = if y >= half { (y - half) as usize } else { (half - 1 - y) as usize };
++    if k >= SIDE / 2 {
++        return SIDE / 2;
++    }
++    let h = if k == 0 { RADIUS } else { i32::from(CHORD[k - 1]) };
++    ((MID + h + ONE - 1) / ONE).clamp(half, SIDE as i32) as usize
++}
++
++/// Очищає лише пікселі всередині круглого скла в рядках `y0..y1`, не чіпаючи мертві кути.
++pub fn clear_circle_rows(pixels: &mut [u16], y0: i32, y1: i32) {
++    let half = SIDE / 2;
++    for y in y0.clamp(0, SIDE as i32)..y1.clamp(0, SIDE as i32) {
++        let ce = chord_bound(y);
++        if ce > half {
++            let base = y as usize * SIDE;
++            fill_u16(&mut pixels[base + (SIDE - ce)..base + ce], 0);
++        }
++    }
++}
++
 +/// Малює на чорному полотні екрана ту частину смуги, яка потрапляє між рядками `seen`.
++/// Кожен намальований рядок повністю перезаписує хорду кола, тож попереднє очищення смуги не потрібне.
 +pub fn band(pixels: &mut [u16], y0: i32, y1: i32, radius: i32, color: u16, seen: (i32, i32)) {
 +    let radius = radius.min((y1 - y0) / 2);
 +    if radius <= 0 {
 +        return;
 +    }
-+    for y in y0.max(seen.0)..y1.min(seen.1) {
++    let (ys, ye) = (y0.max(seen.0), y1.min(seen.1));
++    let (y0_o, y1_o, r_o) = (y0 * ONE, y1 * ONE, radius * ONE);
++    let inner = RADIUS - r_o;
++    let (low, high) = ((y0_o + r_o).max(MID - inner), (y1_o - r_o).min(MID + inner));
++    let half_side = (SIDE / 2) as i32;
++    for y in ys..ye {
 +        let row = &mut pixels[y as usize * SIDE..][..SIDE];
-+        let halves = [2, 6, 10, 14].map(|part| half_width(y * ONE + part, y0 * ONE, y1 * ONE, radius * ONE));
-+        let (least, most) = halves.iter().fold((i32::MAX, 0), |(a, b), &h| (a.min(h), b.max(h)));
++        let y_o = y * ONE;
++        let ce = chord_bound(y);
++        // Середина смуги (без закруглених кутів): табличний пошук хорди (0 `isqrt`) і прямий `fill_u16`.
++        let at_lo = MID + (y_o - MID) * (inner / ONE) / (RADIUS / ONE);
++        let at_hi = MID + (y_o + ONE - 1 - MID) * (inner / ONE) / (RADIUS / ONE);
++        if at_lo >= low && at_hi <= high {
++            let k = if y >= half_side { (y - half_side) as usize } else { (half_side - 1 - y) as usize };
++            let h = if k < SIDE / 2 { i32::from(CHORD[k]) } else { 0 };
++            if h > 0 {
++                let full = ((MID + h) / ONE).clamp(half_side, SIDE as i32 - 1);
++                let frac = ((MID + h - full * ONE) * 4).clamp(0, 64) as u32;
++                let fu = full as usize;
++                fill_u16(&mut row[SIDE - fu..fu], color);
++                let edge = if frac > 0 { shade(color, frac) } else { 0 };
++                row[fu] = edge;
++                row[SIDE - 1 - fu] = edge;
++                let right_start = fu + 1;
++                if ce > right_start {
++                    fill_u16(&mut row[right_start..ce], 0);
++                    fill_u16(&mut row[SIDE - ce..SIDE - right_start], 0);
++                }
++                continue;
++            }
++        }
++        // Кути смуги: 2-точкове згладжування `[4, 12]` (у 2× менше `isqrt` за `[2, 6, 10, 14]`).
++        let h0 = half_width(y_o + 4, y0_o, y1_o, r_o);
++        let h1 = half_width(y_o + 12, y0_o, y1_o, r_o);
++        let (least, most) = (h0.min(h1), h0.max(h1));
 +        if most == 0 {
++            if ce > SIDE / 2 {
++                fill_u16(&mut row[SIDE - ce..ce], 0);
++            }
 +            continue;
 +        }
-+        let (full, end) = ((MID + least) / ONE, ((MID + most + ONE - 1) / ONE).min(SIDE as i32));
-+        for x in full.max(MID / ONE)..end {
-+            let covered: i32 = halves.iter().map(|h| (MID + h - x * ONE).clamp(0, ONE)).sum();
-+            let c = shade(color, covered as u32);
++        let full = ((MID + least) / ONE).max(half_side);
++        let end = ((MID + most + ONE - 1) / ONE).min(SIDE as i32);
++        for x in full..end {
++            let covered = (MID + h0 - x * ONE).clamp(0, ONE) + (MID + h1 - x * ONE).clamp(0, ONE);
++            let c = shade(color, (covered * 2) as u32);
 +            row[x as usize] = c;
 +            row[SIDE - 1 - x as usize] = c;
 +        }
-+        let full = full.max(MID / ONE) as usize;
-+        row[SIDE - full..full].fill(color);
++        let fu = full as usize;
++        fill_u16(&mut row[SIDE - fu..fu], color);
++        let eu = end as usize;
++        if ce > eu {
++            fill_u16(&mut row[eu..ce], 0);
++            fill_u16(&mut row[SIDE - ce..SIDE - eu], 0);
++        }
 +    }
 +}
 +
@@ -778,6 +892,31 @@ index 0000000..e3cdb09
 +            band(&mut pixels, y0, y1, 30, WHITE, ALL);
 +        }
 +        assert_eq!(width(&pixels, 2), 0, "над колом нічого");
++    }
++
++    #[test]
++    fn band_overwrites_dirty_buffer_cleanly() {
++        let mut dirty = vec![0u16; SIDE * SIDE];
++        let b0 = [(40, 120, 26), (130, 298, 34), (308, 388, 26)];
++        for (y0, y1, r) in b0 {
++            band(&mut dirty, y0, y1, r, 0x1234, ALL);
++        }
++        let b1 = [(65, 145, 26), (155, 323, 34), (333, 413, 26)];
++        let mut cleared_to = 0;
++        for (y0, y1, r) in b1 {
++            if y0 > cleared_to {
++                clear_circle_rows(&mut dirty, cleared_to, y0);
++            }
++            band(&mut dirty, y0, y1, r, WHITE, ALL);
++            cleared_to = y1;
++        }
++        clear_circle_rows(&mut dirty, cleared_to, SIDE as i32);
++
++        let mut fresh = vec![0u16; SIDE * SIDE];
++        for (y0, y1, r) in b1 {
++            band(&mut fresh, y0, y1, r, WHITE, ALL);
++        }
++        assert_eq!(dirty, fresh);
 +    }
 +
 +    #[test]
@@ -1888,10 +2027,10 @@ index f546e80..4284ce6 100644
  macro_rules! stock {
      ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
 diff --git a/fw/wp2-stub/src/bat.rs b/fw/wp2-stub/src/bat.rs
-index 12c4fb4..16e4d60 100644
+index 12c4fb4..2f808d7 100644
 --- a/fw/wp2-stub/src/bat.rs
 +++ b/fw/wp2-stub/src/bat.rs
-@@ -256,5 +256,119 @@ pub extern "C" fn wp2_bat_report() -> i32 {
+@@ -256,5 +256,179 @@ pub extern "C" fn wp2_bat_report() -> i32 {
              ram.last_hfp_bat = 0;
          }
      }
@@ -1902,6 +2041,10 @@ index 12c4fb4..16e4d60 100644
 +
 +const PROP_BRIGHTNESS: u32 = 0x1A;
 +const PROP_AOD: u32 = 0x6D;
++const PROP_AUTO_SLEEP: u32 = 0x07;
++const PROP_WRIST_WAKE: u32 = 0x77;
++const OFF_WRIST_MS: u64 = 180_000;
++const DIM_CHECK_MS: u64 = 60_000;
 +const GET_DND: usize = 0x100E_16A1;
 +const CHG_90: [u16; 6] = [80, 100, 2, 100, 260, 0];
 +const CHG_100: [u16; 6] = [120, 120, 2, 120, 360, 0];
@@ -1920,7 +2063,7 @@ index 12c4fb4..16e4d60 100644
 +    play(0, wp2_core::vibration::plain(strength), MOTOR_OURS);
 +}
 +
-+/// Трекер зарядки (ETA + мʼяка вібрація на 90%/100%).
++/// Трекер зарядки (ETA + мʼяка вібрація на 90%/100%) і авто-еко.
 +pub fn power_tick(pct: u8, dc5v: i32, status: i32) {
 +    use crate::uk;
 +    if !uk::part_on(uk::PART_POWER) {
@@ -1952,61 +2095,117 @@ index 12c4fb4..16e4d60 100644
 +        r.chg_start_ms = 0;
 +        r.chg_alert_flags = 0;
 +    }
++
++    auto_dim(pct, dc5v != 0, false);
 +}
 +
-+/// Яскравість і AOD до затемнення: без файлу перезапуск уночі лишив би екран темним назавжди.
++/// Яскравість, AOD, підняття запʼястя й автосон до затемнення: без файлу перезапуск уночі лишив би екран темним.
 +const DIM_PATH: &[u8] = b"/NAND:/wp2apps/dim.cfg\0";
 +
-+/// Затемнення вночі (23:00–07:00) і за заряду до 20 %. Перевіряється, коли екран вмикається: тут уже можна до файлів.
-+pub fn auto_dim_now() {
++fn auto_dim(pct: u8, powered: bool, mut force: bool) {
 +    use crate::shade::{prop, set};
 +    use crate::uk;
 +    if !uk::part_on(uk::PART_POWER) {
 +        return;
 +    }
 +    let r = uk::ram();
-+    if r.dim_read == 0 {
++    if force && r.dim_read == 0 {
 +        r.dim_read = 1;
-+        let mut saved = [0u8; 4];
-+        if crate::stock::read_file(DIM_PATH, &mut saved) == 4 && saved[3] == b'D' {
++        let mut saved = [0u8; 6];
++        let n = crate::stock::read_file(DIM_PATH, &mut saved);
++        if n == 6 && saved[5] == b'E' {
 +            r.dim_saved_bri = u16::from_le_bytes([saved[0], saved[1]]);
 +            r.dim_saved_aod = saved[2];
++            r.dim_saved_wrist = saved[3];
++            r.dim_saved_sleep = saved[4];
++            r.dim_active = 1;
++        } else if n >= 4 && saved[3] == b'D' {
++            r.dim_saved_bri = u16::from_le_bytes([saved[0], saved[1]]);
++            r.dim_saved_aod = saved[2];
++            r.dim_saved_wrist = prop(PROP_WRIST_WAKE) as u8;
++            r.dim_saved_sleep = prop(PROP_AUTO_SLEEP) as u8;
 +            r.dim_active = 1;
 +        }
 +    }
 +    if r.flash_prev_saved != 0 {
 +        return;
 +    }
-+    let number: fn(u32) -> i32 = |f| unsafe { transmute::<usize, extern "C" fn() -> i32>(f as usize)() };
-+    let (pct, powered) = (number(GET_BATTERY_CAP).clamp(0, 100), number(GET_DC5V_STATUS) != 0);
++    let now_ms = uk::clock_ms();
++    let worn = unsafe { core::ptr::read_volatile(wp2_core::stock::HR_WEAR as *const u8) } != 0;
++    if powered || worn {
++        let was_off = r.off_wrist_eco != 0;
++        r.off_wrist_since = 0;
++        r.off_wrist_eco = 0;
++        if was_off {
++            force = true;
++        }
++    } else if r.off_wrist_since == 0 {
++        r.off_wrist_since = now_ms | 1;
++    } else if r.off_wrist_eco == 0 && now_ms.saturating_sub(r.off_wrist_since) >= OFF_WRIST_MS {
++        r.off_wrist_eco = 1;
++        force = true;
++    }
++
++    if !force && r.dim_last_ms != 0 && now_ms.saturating_sub(r.dim_last_ms) < DIM_CHECK_MS {
++        return;
++    }
++    r.dim_last_ms = now_ms | 1;
++
 +    let mut t = [0u8; 16];
 +    let get_time: extern "C" fn(*mut u8) = unsafe { transmute(wp2_core::stock::RTC_GET_TIME as usize) };
 +    get_time(t.as_mut_ptr());
 +    let night = u16::from_le_bytes([t[6], t[7]]) >= 2024 && (t[2] >= 23 || t[2] < 7);
-+    let low = !powered && (1..20).contains(&pct);
++    let low_enter = !powered && pct > 0 && pct < 20;
++    let low_exit = powered || pct >= 25;
++    let want_dim = night || low_enter || r.off_wrist_eco != 0;
++    let want_exit = !night && low_exit && r.off_wrist_eco == 0;
 +
-+    if r.dim_active == 0 && r.dim_override == 0 && (night || low) {
++    if r.dim_active == 0 && r.dim_override == 0 && want_dim {
 +        r.dim_saved_bri = prop(PROP_BRIGHTNESS) as u16;
 +        r.dim_saved_aod = prop(PROP_AOD) as u8;
-+        let [low, high] = r.dim_saved_bri.to_le_bytes();
-+        crate::stock::write_file(DIM_PATH, &[low, high, r.dim_saved_aod, b'D']);
++        r.dim_saved_wrist = prop(PROP_WRIST_WAKE) as u8;
++        r.dim_saved_sleep = prop(PROP_AUTO_SLEEP) as u8;
++        if force {
++            let [low, high] = r.dim_saved_bri.to_le_bytes();
++            crate::stock::write_file(DIM_PATH, &[low, high, r.dim_saved_aod, r.dim_saved_wrist, r.dim_saved_sleep, b'E']);
++        }
 +        set(PROP_BRIGHTNESS, 0);
 +        set(PROP_AOD, 0);
++        set(PROP_WRIST_WAKE, 0);
++        set(PROP_AUTO_SLEEP, 0);
 +        r.dim_active = 1;
-+    } else if !night && (powered || pct >= 25) {
++    } else if want_exit {
 +        if r.dim_active != 0 {
 +            set(PROP_BRIGHTNESS, r.dim_saved_bri.into());
 +            set(PROP_AOD, r.dim_saved_aod.into());
-+            wp2_core::fs::unlink(DIM_PATH);
++            set(PROP_WRIST_WAKE, r.dim_saved_wrist.into());
++            set(PROP_AUTO_SLEEP, r.dim_saved_sleep.into());
++            if force {
++                wp2_core::fs::unlink(DIM_PATH);
++            }
 +        }
 +        (r.dim_active, r.dim_override) = (0, 0);
 +    }
 +}
 +
-+/// Яскравість чи AOD змінили самі: до ранку більше не затемнювати.
-+pub fn dim_taken() {
++/// Затемнення вночі (23:00–07:00), за заряду `<20%` або знято з руки. Перевіряється при пробудженні: тут можна до файлів.
++pub fn auto_dim_now() {
++    let number: fn(u32) -> i32 = |f| unsafe { transmute::<usize, extern "C" fn() -> i32>(f as usize)() };
++    auto_dim(number(GET_BATTERY_CAP).clamp(0, 100) as u8, number(GET_DC5V_STATUS) != 0, true);
++}
++
++/// Яскравість чи AOD змінили самі: відновлюємо решту параметрів і до ранку більше не затемнюємо.
++pub fn dim_taken(restore_bri: bool, restore_aod: bool) {
 +    let r = crate::uk::ram();
 +    if r.dim_active != 0 {
++        if restore_bri {
++            crate::shade::set(PROP_BRIGHTNESS, r.dim_saved_bri.into());
++        }
++        if restore_aod {
++            crate::shade::set(PROP_AOD, r.dim_saved_aod.into());
++        }
++        crate::shade::set(PROP_WRIST_WAKE, r.dim_saved_wrist.into());
++        crate::shade::set(PROP_AUTO_SLEEP, r.dim_saved_sleep.into());
 +        (r.dim_active, r.dim_override) = (0, 1);
 +        wp2_core::fs::unlink(DIM_PATH);
 +    }
@@ -2633,7 +2832,7 @@ index 1711fa6..87e6d82 100644
  }
  
 diff --git a/fw/wp2-stub/src/shade.rs b/fw/wp2-stub/src/shade.rs
-index e3fca5c..6e39d55 100644
+index e3fca5c..6e5cec2 100644
 --- a/fw/wp2-stub/src/shade.rs
 +++ b/fw/wp2-stub/src/shade.rs
 @@ -22,6 +22,7 @@ pub const PAINT: u32 = 5;
@@ -2755,7 +2954,7 @@ index e3fca5c..6e39d55 100644
      style(line, LV_STYLE_TEXT_ALIGN, 2, 0);
      style(line, LV_STYLE_TEXT_COLOR, ON_SURFACE_VARIANT, 0);
      align(line, TOP_MID, 0, 344);
-@@ -291,7 +321,87 @@ fn refresh(root: Obj) {
+@@ -291,7 +321,89 @@ fn refresh(root: Obj) {
      let hour = if twelve { (t[2] + 11) % 12 + 1 } else { t[2] };
      let (h, m) = (digits(hour), digits(t[1]));
      set_text(child(root, TIME), &[h[0], h[1], b':', m[0], m[1], 0][(twelve && hour < 10) as usize..]);
@@ -2801,7 +3000,9 @@ index e3fca5c..6e39d55 100644
 +        }
 +    } else if r.dim_active != 0 && crate::uk::part_on(crate::uk::PART_POWER) {
 +        let pct = prop(PROP_BATTERY) as u8;
-+        status = if pct > 0 && pct < 20 {
++        status = if r.off_wrist_eco != 0 {
++            "Знято з руки\0".as_bytes()
++        } else if pct > 0 && pct < 20 {
 +            "Економія (<20%)\0".as_bytes()
 +        } else {
 +            "Нічний режим\0".as_bytes()
@@ -2844,7 +3045,7 @@ index e3fca5c..6e39d55 100644
  }
  
  /// The tiles and the battery.
-@@ -304,7 +414,7 @@ fn states(root: Obj) {
+@@ -304,7 +416,7 @@ fn states(root: Obj) {
      }
      let tile = |i: usize| child(root, TILES + i as i32);
      set_state(tile(DND), CHECKED, prop(PROP_DND_NOW) != 0);
@@ -2853,7 +3054,7 @@ index e3fca5c..6e39d55 100644
      let connected = prop(PROP_CONNECTED) & 0xFF != 0;
      style(tile(FIND), LV_STYLE_TEXT_COLOR, if connected { ON_SURFACE } else { DISABLED }, 0);
      // automatic: no level, the whole tile in the accent
-@@ -328,37 +438,122 @@ fn states(root: Obj) {
+@@ -328,37 +440,122 @@ fn states(root: Obj) {
      set_text(child(pill, 1), &text[if percent == 100 { 0 } else if percent > 9 { 1 } else { 2 }..]);
  }
  
@@ -2936,7 +3137,7 @@ index e3fca5c..6e39d55 100644
 +    let said: &[u8] = match id {
          BRIGHTNESS => {
              // as the stock's tile: up a level, then automatic, then the lowest
-+            crate::bat::dim_taken();
++            crate::bat::dim_taken(false, true);
              let level = prop(PROP_BRIGHTNESS);
              let next = if level & AUTO != 0 { 0 } else if level & 0xFF >= LEVELS - 1 { level & 0xFF | AUTO } else { (level & 0xFF) + 1 };
              set(PROP_BRIGHTNESS, next);
@@ -2954,7 +3155,7 @@ index e3fca5c..6e39d55 100644
 -            let on = prop(PROP_AOD) == 0;
 -            set(PROP_AOD, if on { 2 } else { 0 });
 -            if on { b"Always-on is on\0" } else { b"Always-on is off\0" }
-+            crate::bat::dim_taken();
++            crate::bat::dim_taken(true, false);
 +            let cur = prop(PROP_AOD);
 +            let r = crate::uk::ram();
 +            if cur != 0 {
@@ -2986,10 +3187,10 @@ index e3fca5c..6e39d55 100644
      };
 diff --git a/fw/wp2-stub/src/uk.rs b/fw/wp2-stub/src/uk.rs
 new file mode 100644
-index 0000000..cd6ac44
+index 0000000..a12e183
 --- /dev/null
 +++ b/fw/wp2-stub/src/uk.rs
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,227 @@
 +//! Спільний стан і бітова маска вибраних частин прошивки `fmcuk`.
 +//!
 +//! `fmcuk-wp2-stub` виконується з флешу (XIP) без `.data`/`.bss`, тому змінний стан лежить
@@ -3062,6 +3263,8 @@ index 0000000..cd6ac44
 +    pub timer_end_ms: u64,
 +    pub chg_start_ms: u64,
 +    pub chg_last_ms: u64,
++    pub dim_last_ms: u64,
++    pub off_wrist_since: u64,
 +    pub caffeine_timer: u32,
 +    pub shade_timer: u32,
 +    pub flash_timer: u32,
@@ -3100,6 +3303,9 @@ index 0000000..cd6ac44
 +    pub dim_active: u8,
 +    pub dim_override: u8,
 +    pub dim_saved_aod: u8,
++    pub dim_saved_wrist: u8,
++    pub dim_saved_sleep: u8,
++    pub off_wrist_eco: u8,
 +    /// чи вже читали dim.cfg після запуску
 +    pub dim_read: u8,
 +    pub snd_kind: u8,

@@ -33,10 +33,9 @@ const GONE: [u32; 2] = [0x1A, 0x1B];
 const REFRESH: u32 = 0x1C;
 /// lv_obj_t: власна пам'ять вікна, після створення з нулів
 const USER_DATA: usize = 0x10;
-/// lv_obj_t: y1 і y2
+/// lv_obj_t: x1 і y1
 const LEFT: usize = 0x14;
 const TOP: usize = 0x18;
-const BOTTOM: usize = 0x20;
 
 const MSGBOX_CLOSE: usize = 0x101B_9EF7;
 const CONTACT: usize = 0x101A_E9EB; // (номер, ім'я[32]) -> чи є в контактах
@@ -167,6 +166,12 @@ const TRUE_COLOR: u32 = 4;
 struct Row {
     shows: i32,
     near: bool,
+    visible: bool,
+    badge_vis: bool,
+    avatar_sz: i32,
+    badge_sz: i32,
+    cut_w: i32,
+    cut_h: i32,
     /// скільки місця займає текст посередині барабана
     tall: i32,
     avatar: Obj,
@@ -185,7 +190,23 @@ const ROWS: usize = 5;
 const EDGE: i32 = UNIT * 4 / 3;
 const NO_ROW: Row = {
     let o = core::ptr::null_mut();
-    Row { shows: -1, near: false, tall: 0, avatar: o, name: o, cut: o, words: o, badge: o, count: o }
+    Row {
+        shows: -1,
+        near: false,
+        visible: true,
+        badge_vis: true,
+        avatar_sz: 0,
+        badge_sz: 0,
+        cut_w: 0,
+        cut_h: 0,
+        tall: 0,
+        avatar: o,
+        name: o,
+        cut: o,
+        words: o,
+        badge: o,
+        count: o,
+    }
 };
 
 struct State {
@@ -194,6 +215,13 @@ struct State {
     /// на кому зупинився барабан
     at: i32,
     turned: i32,
+    last_y: i32,
+    /// коли востаннє малювали полотно, мс
+    last_draw: u64,
+    /// чи пропустили кадр через обмеження частоти
+    skipped: bool,
+    /// 0 невідомо, 1 лише назад, 2 усі жести
+    gestures_all: u8,
     /// рядки екрана зі смугами барабана
     bands: (i32, i32),
     root: Obj,
@@ -230,6 +258,7 @@ struct State {
     wrapped: [Option<(Text, u8)>; MAX_ENTRIES],
     /// чи текст у рамці білий
     white: [bool; TEXTS],
+    text_h: [i32; TEXTS],
     people: [(u8, u8); MAX_ENTRIES],
     count: usize,
     rows: [Row; ROWS],
@@ -323,12 +352,6 @@ fn show(o: Obj, on: bool) {
     call!(if on { LV_OBJ_CLEAR_FLAG } else { LV_OBJ_ADD_FLAG }, fn(Obj, u32))(o, HIDDEN)
 }
 
-fn height(o: Obj) -> i32 {
-    call!(UPDATE_LAYOUT, fn(Obj))(o);
-    let at = |offset: usize| unsafe { *(o.add(offset) as *const i32) };
-    at(BOTTOM) - at(TOP) + 1
-}
-
 /// Текст лише з того, що годинник уміє намалювати.
 struct Text {
     bytes: [u8; BUFFER],
@@ -396,12 +419,15 @@ fn load(s: &mut State, font: usize) -> bool {
 }
 
 /// Прибирає те, чого не намалювати: керівні символи, зайві пробіли, літери, яких немає в жодному шрифті.
-/// Повертає і шрифт: `font`, а коли в ньому чогось бракує, WIDE.
+/// Повертає текст, обраний шрифт і чи валідний кеш ширин `widths` (коли не довелося перемикатися на WIDE чи підстановку).
 #[inline(never)]
-fn clean(s: &mut State, font: usize, text: &[u8]) -> (Text, usize) {
+fn clean(s: &mut State, font: usize, text: &[u8], widths: &mut [u8; BUFFER]) -> (Text, usize, bool) {
     let mut raw = Text::EMPTY;
     raw.push(dial::whole(text));
     let (mut out, mut used) = (Text::EMPTY, if load(s, font) { font } else { WIDE });
+    let mut wi = 0usize;
+    let mut widths_valid = used == font;
+    let mut space_w: Option<u8> = None;
     let mut gap: &[u8] = b"";
     for (letter, code) in raw.letters() {
         match dial::kind(code) {
@@ -410,45 +436,85 @@ fn clean(s: &mut State, font: usize, text: &[u8]) -> (Text, usize) {
             Kind::Space if gap.is_empty() => gap = b" ",
             Kind::Space => {}
             Kind::Seen => {
-                if used == WIDE || advance(&s.fonts[font], code).is_none() {
+                let mut g_w = 0i32;
+                if used == WIDE {
                     if !load(s, WIDE) || advance(&s.fonts[WIDE], code).is_none() {
                         continue;
                     }
-                    used = WIDE;
+                    widths_valid = false;
+                } else {
+                    match advance(&s.fonts[font], code) {
+                        Some(w) => g_w = w,
+                        None => {
+                            if !load(s, WIDE) || advance(&s.fonts[WIDE], code).is_none() {
+                                continue;
+                            }
+                            used = WIDE;
+                            widths_valid = false;
+                        }
+                    }
                 }
-                if out.len > 0 {
+                if out.len > 0 && !gap.is_empty() {
+                    let before = out.len;
                     out.push(gap);
+                    if out.len > before && widths_valid && wi < BUFFER {
+                        widths[wi] = if gap == b"\n" {
+                            0
+                        } else {
+                            *space_w.get_or_insert_with(|| advance(&s.fonts[font], b' ' as u32).unwrap_or(0).min(255) as u8)
+                        };
+                        wi += 1;
+                    }
                 }
                 gap = b"";
+                let before = out.len;
                 out.push(letter);
+                if out.len > before && widths_valid && wi < BUFFER {
+                    widths[wi] = g_w.clamp(0, 255) as u8;
+                    wi += 1;
+                }
             }
         }
     }
     if out.is_empty() {
         // буває, що телефон надсилає саму назву
         out.push(if font == NAME { "Без назви" } else { "Без тексту" }.as_bytes());
+        widths_valid = false;
     }
-    (out, used)
+    (out, used, widths_valid)
 }
 
 /// Розбиває текст на рядки завширшки `w`, не більше ніж `lines`.
 #[inline(never)]
-fn wrap(s: &State, font: usize, text: &Text, w: i32, lines: usize) -> Text {
+fn wrap(s: &State, font: usize, text: &Text, cached: Option<&[u8]>, w: i32, lines: usize) -> Text {
     let file = &s.fonts[font];
     let wide = |code: u32| if s.open[font] { advance(file, code).unwrap_or(0) } else { 24 };
     let mut out = Text::EMPTY;
-    let letters = text.letters().map(|(letter, code)| (letter, if code == 0x0A { 0 } else { wide(code) }));
+    let mut ci = 0usize;
+    let letters = text.letters().map(|(letter, code)| {
+        let step = if code == 0x0A {
+            0
+        } else if let Some(&cw) = cached.and_then(|ws| ws.get(ci)) {
+            i32::from(cw)
+        } else {
+            wide(code)
+        };
+        ci += 1;
+        (letter, step)
+    });
     out.len = dial::wrap(letters, wide('…' as u32), w, lines, &mut out.bytes[..BUFFER - 1]);
     out
 }
 
-/// Не більше ніж `lines` рядків завширшки `w`: що не вмістилося, заміняють три крапки.
+/// Не більше ніж `lines` рядків завширшки `w`: що не вмістилося, заміняють три крапки. Повертає кількість рядків.
 #[inline(never)]
-fn say_lines(s: &mut State, o: Obj, font: usize, text: &[u8], w: i32, lines: usize) {
-    let (text, font) = clean(s, font, text);
-    let line = wrap(s, font, &text, w, lines);
+fn say_lines(s: &mut State, o: Obj, font: usize, text: &[u8], w: i32, lines: usize) -> usize {
+    let mut widths = [0u8; BUFFER];
+    let (text, font, valid) = clean(s, font, text, &mut widths);
+    let line = wrap(s, font, &text, valid.then_some(&widths[..]), w, lines);
     resize(o, w, if lines > 1 { CONTENT } else { LINE + TAIL });
     say(s, o, font, &line);
+    line.iter().filter(|&&b| b == b'\n').count() + 1
 }
 
 /// Порожній напис завширшки `w`, далі його заповнює `say`.
@@ -596,8 +662,23 @@ fn message(s: &mut State) {
     }
 }
 
+const FRAME_MS: u64 = 12;
+
+fn throttled(s: &mut State) -> bool {
+    if now().wrapping_sub(s.last_draw) < FRAME_MS {
+        s.skipped = true;
+        return true;
+    }
+    false
+}
+
 extern "C" fn redraw(event: *mut u8) {
+    let _ = uk::stop_motor();
+    crate::sound::stop();
     if let Some(s) = of(event) {
+        if scroll(s) == s.last_y || throttled(s) {
+            return;
+        }
         draw_talk(s);
     }
 }
@@ -628,7 +709,7 @@ pub extern "C" fn uk_messages(view: u32, event: u32, data: *mut c_void) -> i32 {
                 follow_gestures(s);
                 if s.timer.is_null() {
                     s.timer = call!(LV_TIMER_CREATE, fn(extern "C" fn(*mut u8), u32, Obj) -> *mut u8)(
-                        tick, 1000, core::ptr::null_mut());
+                        tick, 5000, core::ptr::null_mut());
                 }
             }
         }
@@ -710,6 +791,10 @@ fn new_page(s: &mut State) {
     s.scroller = core::ptr::null_mut();
     s.talk_page = None;
     s.pressed = false;
+    s.last_y = i32::MIN;
+    s.last_draw = 0;
+    s.skipped = false;
+    s.gestures_all = 0;
     s.page = boxed(s.root, W, W, 0, 0);
     style(s.page, LV_STYLE_BG_OPA, 0, 0);
     // номери повідомлень тут могли помінятися
@@ -763,15 +848,25 @@ fn scroll_to(s: &State, y: i32, smooth: bool) {
 }
 
 /// Як у стоковому списку: з верху сторінки жест униз закриває екран, далі він її гортає.
-fn follow_gestures(s: &State) {
-    gestures(if scroll(s) <= 0 { ALL_GESTURES } else { ONLY_BACK });
+fn follow_gestures(s: &mut State) {
+    let want = if scroll(s) <= 0 { 2 } else { 1 };
+    if s.gestures_all != want {
+        s.gestures_all = want;
+        gestures(if want == 2 { ALL_GESTURES } else { ONLY_BACK });
+    }
 }
 
 extern "C" fn scrolled(event: *mut u8) {
     let _ = uk::stop_motor();
     crate::sound::stop();
     if let Some(s) = of(event) {
+        if scroll(s) == s.last_y {
+            return;
+        }
         follow_gestures(s);
+        if throttled(s) {
+            return;
+        }
         if s.talk_page.is_some() { draw_talk(s) } else { draw_drum(s) }
     }
 }
@@ -787,7 +882,11 @@ fn stop(s: &State, y: i32, skip: i32) -> i32 {
 /// Сторінка не зупиняється посеред рядка.
 extern "C" fn settle(event: *mut u8) {
     let Some(s) = of(event) else { return };
-    let (y, to) = (scroll(s), stop(s, scroll(s), 0));
+    let y = scroll(s);
+    if s.skipped || y != s.last_y {
+        if s.talk_page.is_some() { draw_talk(s) } else { draw_drum(s) }
+    }
+    let to = stop(s, y, 0);
     if y != to {
         scroll_to(s, to, true);
     }
@@ -894,7 +993,11 @@ fn ask(s: &mut State, asked: bool) {
 }
 
 fn draw_drum(s: &mut State) {
-    let at = scroll(s) * UNIT / PITCH;
+    let y = scroll(s);
+    s.last_y = y;
+    s.last_draw = now();
+    s.skipped = false;
+    let at = y * UNIT / PITCH;
     match sweep_y(at) {
         Some(y) => move_to(s.sweep, MIDDLE - 118, y - SWEEP_H / 2),
         None => move_to(s.sweep, 0, W),
@@ -908,27 +1011,45 @@ fn draw_drum(s: &mut State) {
         let p = place(i.clamp(0, s.count as i32 - 1) * UNIT - at);
         (p.y + side * p.half + side).clamp(0, W)
     };
-    let now = (edge(middle - 2, -1), edge(middle + 2, 1));
-    let old = core::mem::replace(&mut s.bands, now);
-    let rows = (now.0.min(old.0), now.1.max(old.1));
-    clear(s, rows);
+    let now_rows = (edge(middle - 2, -1), edge(middle + 2, 1));
+    let old = core::mem::replace(&mut s.bands, now_rows);
+    let rows = (now_rows.0.min(old.0), now_rows.1.max(old.1));
+    let mut cleared_to = rows.0;
     for i in middle - 2..=middle + 2 {
         let slot = i.rem_euclid(ROWS as i32) as usize;
         let there = (0..s.count as i32).contains(&i);
         let full = there && (i * UNIT - at).abs() <= EDGE;
-        show_row(&s.rows[slot], full, s.people.get(i.max(0) as usize).map_or(0, |p| p.1));
+        show_row(&mut s.rows[slot], full, s.people.get(i.max(0) as usize).map_or(0, |p| p.1));
         if there {
+            let p = place(i * UNIT - at);
+            let (ys, ye) = ((p.y - p.half).max(0), (p.y + p.half).min(W));
+            if ye > ys && ys > cleared_to {
+                dial::clear_circle_rows(pixels(s), cleared_to, ys);
+            }
             put_row(s, slot, i as usize, i * UNIT - at);
+            if ye > ys && (p.y + p.half) - (p.y - p.half) >= 2 {
+                cleared_to = cleared_to.max(ye);
+            }
         }
+    }
+    if rows.1 > cleared_to {
+        dial::clear_circle_rows(pixels(s), cleared_to, rows.1);
     }
     flush(s, rows);
 }
 
-fn show_row(row: &Row, there: bool, count: u8) {
-    for o in [row.avatar, row.name, row.cut] {
-        show(o, there);
+fn show_row(row: &mut Row, there: bool, count: u8) {
+    if row.visible != there {
+        row.visible = there;
+        for o in [row.avatar, row.name, row.cut] {
+            show(o, there);
+        }
     }
-    show(row.badge, there && count > 1);
+    let bv = there && count > 1;
+    if row.badge_vis != bv {
+        row.badge_vis = bv;
+        show(row.badge, bv);
+    }
 }
 
 /// Рядок `slot` показує людину `i` на відстані `at` від середини.
@@ -946,28 +1067,45 @@ fn put_row(s: &mut State, slot: usize, i: usize, at: i32) {
         return;
     }
     let row = s.rows[slot];
-    let size = mix(44, 76, p.near);
+    let size = 44 + ((p.near * 4 + UNIT / 2) / UNIT) * 8;
+    let room = dial::room(top + 14, bottom - 14);
+    let pad = mix(10, 16, p.near);
     // текст не виходить за край і там, де смуга найвужча
-    let left = MIDDLE - dial::room(top + 14, bottom - 14) + mix(10, 16, p.near);
-    resize(row.avatar, size, size);
+    let left = MIDDLE - room + pad;
+    if row.avatar_sz != size {
+        s.rows[slot].avatar_sz = size;
+        resize(row.avatar, size, size);
+    }
     move_to(row.avatar, left, p.y - size / 2);
     let x = left + size + 14;
     // посередині ім'я над двома рядками тексту, збоку над одним
-    let tall = mix(LINE, row.tall, p.near);
+    let tall = if row.tall > LINE { LINE + (row.tall - LINE) * ((p.near * 3 + UNIT / 2) / UNIT) / 3 } else { LINE };
     let text = p.y - (36 + tall) / 2;
     move_to(row.name, x, text);
     move_to(row.cut, x, text + 36);
-    resize(row.cut, WIDTH, tall + TAIL);
-    let size = mix(36, 42, p.near);
-    resize(row.badge, size, size);
-    move_to(row.badge, MIDDLE + dial::room(top + 14, bottom - 14) - size - mix(10, 16, p.near), text - mix(2, 3, p.near));
+    let raw_cw = (MIDDLE + room - pad - x).clamp(160, WIDTH);
+    let cw = if raw_cw >= WIDTH { WIDTH } else { (raw_cw & !15).max(160) };
+    let ch = tall + TAIL;
+    if row.cut_w != cw || row.cut_h != ch {
+        s.rows[slot].cut_w = cw;
+        s.rows[slot].cut_h = ch;
+        resize(row.cut, cw, ch);
+    }
+    let bsize = if near { 42 } else { 36 };
+    if row.badge_sz != bsize {
+        s.rows[slot].badge_sz = bsize;
+        resize(row.badge, bsize, bsize);
+    }
+    move_to(row.badge, MIDDLE + room - bsize - pad, text - mix(2, 3, p.near));
     if near != row.near {
-        fill_row(s, slot, i, near);
+        s.rows[slot].near = near;
+        style(row.name, LV_STYLE_TEXT_COLOR, if near { WHITE } else { SOFT }, 0);
+        style(row.words, LV_STYLE_TEXT_COLOR, if near { WHITE } else { GREY }, 0);
     }
 }
 const WIDTH: i32 = 284;
 
-/// Посередині ім'я біле, а текст до двох рядків. Сусіди сіріші, і текст у них в один рядок.
+/// Посередині ім'я біле, а текст до двох рядків. Сусіди сіріші, і текст у них в один рядок (через рамку `cut`).
 fn fill_row(s: &mut State, slot: usize, i: usize, near: bool) {
     let (newest, count) = s.people[i];
     let row = s.rows[slot];
@@ -975,19 +1113,16 @@ fn fill_row(s: &mut State, slot: usize, i: usize, near: bool) {
     let n = name(newest.into(), &mut who);
     let who = &who[..n];
     let body = dial::body(&list()[usize::from(newest)]);
-    let width = if near { WIDTH } else { 212 };
 
     initial(s, row.avatar, who);
     let disc = disc_color(entry_alert(s, usize::from(newest)));
     style(row.avatar, LV_STYLE_BG_COLOR, disc, 0);
     style(row.name, LV_STYLE_TEXT_COLOR, if near { WHITE } else { SOFT }, 0);
     // поруч із числом ім'я коротше
-    say_lines(s, row.name, NAME, who, if count > 1 { width - 60 } else { width }, 1);
+    say_lines(s, row.name, NAME, who, if count > 1 { 210 } else { 232 }, 1);
     style(row.words, LV_STYLE_TEXT_COLOR, if near { WHITE } else { GREY }, 0);
-    say_lines(s, row.words, SMALL, body, width, if near { 2 } else { 1 });
-    if near {
-        s.rows[slot].tall = height(row.words).clamp(LINE, 2 * LINE);
-    }
+    let nlines = say_lines(s, row.words, SMALL, body, WIDTH, 2);
+    s.rows[slot].tall = (nlines as i32 * LINE).clamp(LINE, 2 * LINE);
 
     put_count(row.badge, row.count, count);
     s.rows[slot].shows = i as i32;
@@ -1067,7 +1202,7 @@ fn open(s: &mut State, from: &[u8]) {
         style(*frame, LV_STYLE_BG_OPA, 0, 0);
         words(*frame, TEXT_W, WHITE, false);
     }
-    (s.shows, s.white) = ([0; TEXTS], [true; TEXTS]);
+    (s.shows, s.white, s.text_h) = ([0; TEXTS], [true; TEXTS], [0; TEXTS]);
     let mut tall = [(Part::default(), 0); PARTS];
     let mut n = 0;
     for &i in from {
@@ -1101,8 +1236,8 @@ fn open(s: &mut State, from: &[u8]) {
     on(s, touch, RELEASE, press);
     on(s, touch, PRESS_LOST, press);
     on(s, touch, CLICKED, read);
-    draw_talk(s);
-    draw_button(s);
+    paint_talk(s);
+    paint_button(s);
     flush(s, ALL);
 }
 
@@ -1111,8 +1246,9 @@ fn open(s: &mut State, from: &[u8]) {
 fn message_lines(s: &mut State, i: u8) -> (&'static Text, usize) {
     let i = usize::from(i);
     if s.wrapped[i].is_none() {
-        let (text, font) = clean(s, BODY, dial::body(&list()[i]));
-        s.wrapped[i] = Some((wrap(s, font, &text, TEXT_W, dial::MOST_LINES), font as u8));
+        let mut widths = [0u8; BUFFER];
+        let (text, font, valid) = clean(s, BODY, dial::body(&list()[i]), &mut widths);
+        s.wrapped[i] = Some((wrap(s, font, &text, valid.then_some(&widths[..]), TEXT_W, dial::MOST_LINES), font as u8));
     }
     match &s.wrapped[i] {
         // стан живе довше за сторінку, а міняється `wrapped` лише разом із нею
@@ -1131,6 +1267,7 @@ fn fill_text(s: &mut State, slot: usize, k: usize, top: i32) {
     say(s, o, font, dial::lines_of(text, part));
     move_to(s.texts[slot], TEXT_X, top + INSET);
     s.shows[slot] = k as u8 + 1;
+    s.text_h[slot] = 0;
     show(s.texts[slot], true);
 }
 const TEXTS: usize = 6;
@@ -1141,10 +1278,13 @@ const TEXT_W: i32 = W - 2 * TEXT_X;
 const BUTTON: (i32, i32) = (384, 442);
 const DARKER: u32 = 42; // із 64, поки кнопку тримають
 
-fn draw_talk(s: &mut State) {
+fn paint_talk(s: &mut State) {
     let Some(page) = s.talk_page else { return };
     let y = scroll(s);
-    clear(s, VIEW);
+    s.last_y = y;
+    s.last_draw = now();
+    s.skipped = false;
+    let mut cleared_to = VIEW.0;
     let mut used = [false; TEXTS];
     for (k, &(top, bottom)) in page.bubbles[..page.count].iter().enumerate() {
         let (seen, whole) = page.seen(k, y);
@@ -1165,10 +1305,25 @@ fn draw_talk(s: &mut State) {
         // над кнопкою лише цілі рядки, а не їхні верхівки
         let line = (bottom - top - 2 * INSET) / i32::from(s.parts[k].lines).max(1);
         let room = (VIEW.1 - VIEW.0 - (top + INSET - y)).max(0);
-        resize(frame, TEXT_W, if bottom - y > VIEW.1 - VIEW.0 { room / line * line } else { bottom - top - INSET });
+        let h = if bottom - y > VIEW.1 - VIEW.0 { room / line * line } else { bottom - top - INSET };
+        if s.text_h[slot] != h {
+            s.text_h[slot] = h;
+            resize(frame, TEXT_W, h);
+        }
         let alert = entry_alert(s, usize::from(s.parts[k].message));
         let surface = band_color(alert, if whole { UNIT } else { 0 });
-        dial::band(pixels(s), top - y + VIEW.0, bottom - y + VIEW.0, RADIUS, surface, VIEW);
+        let (bt, bb) = (top - y + VIEW.0, bottom - y + VIEW.0);
+        let (ys, ye) = (bt.max(VIEW.0), bb.min(VIEW.1));
+        if ye > ys && ys > cleared_to {
+            dial::clear_circle_rows(pixels(s), cleared_to, ys);
+        }
+        dial::band(pixels(s), bt, bb, RADIUS, surface, VIEW);
+        if ye > ys && bb - bt >= 2 {
+            cleared_to = cleared_to.max(ye);
+        }
+    }
+    if VIEW.1 > cleared_to {
+        dial::clear_circle_rows(pixels(s), cleared_to, VIEW.1);
     }
     for slot in 0..TEXTS {
         if !used[slot] && s.shows[slot] != 0 {
@@ -1176,12 +1331,20 @@ fn draw_talk(s: &mut State) {
             show(s.texts[slot], false);
         }
     }
+}
+
+fn draw_talk(s: &mut State) {
+    paint_talk(s);
     flush(s, VIEW);
 }
 
-fn draw_button(s: &mut State) {
+fn paint_button(s: &mut State) {
     let on = system().0;
     dial::band(pixels(s), BUTTON.0, BUTTON.1, RADIUS, if s.pressed { dial::shade(on, DARKER) } else { on }, ALL);
+}
+
+fn draw_button(s: &mut State) {
+    paint_button(s);
     flush(s, BUTTON);
 }
 

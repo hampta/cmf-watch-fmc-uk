@@ -38,9 +38,18 @@ pub extern "C" fn popup(mid: u32) -> u32 {
     if mid == MESSAGE_BOX && history::repeated() {
         return 0;
     }
+    let alert = newest(mid);
+    let off_wrist_skip = alert.is_none()
+        && part_on(uk::PART_POWER)
+        && uk::ram().off_wrist_eco != 0
+        && uk::ram().timer_ringing == 0;
+    if mid == MESSAGE_BOX && off_wrist_skip {
+        messages::refresh();
+        return 0;
+    }
     let result = notes::wp2_popup(mid);
     messages::refresh();
-    if let Some(alert) = newest(mid) {
+    if let Some(alert) = alert {
         play(match alert {
             Alert::Ballistic => BALLISTIC,
             Alert::Raid => RAID,
