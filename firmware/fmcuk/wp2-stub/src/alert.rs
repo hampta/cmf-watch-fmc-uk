@@ -39,18 +39,23 @@ pub extern "C" fn popup(mid: u32) -> u32 {
         uk::ram().suppress_buzz = 0;
         false
     };
+    let alert = newest(mid);
+    if mid == MESSAGE_BOX
+        && (duplicate || (alert.is_none() && part_on(uk::PART_POWER) && uk::ram().off_wrist_eco != 0))
+    {
+        messages::refresh();
+        return 0;
+    }
     let result = notes::wp2_popup(mid);
     messages::refresh();
-    if !duplicate {
-        if let Some(alert) = newest(mid) {
-            play(match alert {
-                Alert::Ballistic => BALLISTIC,
-                Alert::Raid => RAID,
-                Alert::Threat => THREAT,
-                Alert::Clear => CLEAR,
-            });
-            crate::sound::trigger(alert);
-        }
+    if let Some(alert) = alert {
+        play(match alert {
+            Alert::Ballistic => BALLISTIC,
+            Alert::Raid => RAID,
+            Alert::Threat => THREAT,
+            Alert::Clear => CLEAR,
+        });
+        crate::sound::trigger(alert);
     }
     result
 }
