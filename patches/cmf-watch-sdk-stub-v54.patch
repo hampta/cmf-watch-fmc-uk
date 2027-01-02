@@ -2195,7 +2195,7 @@ index f546e80..4284ce6 100644
  macro_rules! stock {
      ($addr:expr, fn($($t:ty),*) -> $r:ty) => {
 diff --git a/fw/wp2-stub/src/bat.rs b/fw/wp2-stub/src/bat.rs
-index 12c4fb4..2f808d7 100644
+index 12c4fb4..5a16b08 100644
 --- a/fw/wp2-stub/src/bat.rs
 +++ b/fw/wp2-stub/src/bat.rs
 @@ -256,5 +256,179 @@ pub extern "C" fn wp2_bat_report() -> i32 {
@@ -2277,7 +2277,11 @@ index 12c4fb4..2f808d7 100644
 +        return;
 +    }
 +    let r = uk::ram();
-+    if force && r.dim_read == 0 {
++    // збережені значення читаються, коли екран уперше вмикається: раніше файлів ще немає, а без них нічого не затемнюємо
++    if r.dim_read == 0 && !force {
++        return;
++    }
++    if r.dim_read == 0 {
 +        r.dim_read = 1;
 +        let mut saved = [0u8; 6];
 +        let n = crate::stock::read_file(DIM_PATH, &mut saved);
@@ -2333,10 +2337,8 @@ index 12c4fb4..2f808d7 100644
 +        r.dim_saved_aod = prop(PROP_AOD) as u8;
 +        r.dim_saved_wrist = prop(PROP_WRIST_WAKE) as u8;
 +        r.dim_saved_sleep = prop(PROP_AUTO_SLEEP) as u8;
-+        if force {
-+            let [low, high] = r.dim_saved_bri.to_le_bytes();
-+            crate::stock::write_file(DIM_PATH, &[low, high, r.dim_saved_aod, r.dim_saved_wrist, r.dim_saved_sleep, b'E']);
-+        }
++        let [low, high] = r.dim_saved_bri.to_le_bytes();
++        crate::stock::write_file(DIM_PATH, &[low, high, r.dim_saved_aod, r.dim_saved_wrist, r.dim_saved_sleep, b'E']);
 +        set(PROP_BRIGHTNESS, 0);
 +        set(PROP_AOD, 0);
 +        set(PROP_WRIST_WAKE, 0);
@@ -2348,9 +2350,7 @@ index 12c4fb4..2f808d7 100644
 +            set(PROP_AOD, r.dim_saved_aod.into());
 +            set(PROP_WRIST_WAKE, r.dim_saved_wrist.into());
 +            set(PROP_AUTO_SLEEP, r.dim_saved_sleep.into());
-+            if force {
-+                wp2_core::fs::unlink(DIM_PATH);
-+            }
++            wp2_core::fs::unlink(DIM_PATH);
 +        }
 +        (r.dim_active, r.dim_override) = (0, 0);
 +    }
