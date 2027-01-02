@@ -30,6 +30,7 @@ SCREENS = (
     "alert.rs",
     "workout.rs",
     "history.rs",
+    "threats.rs",
 )
 ALWAYS = "0123456789%:,.-!?+/ "
 

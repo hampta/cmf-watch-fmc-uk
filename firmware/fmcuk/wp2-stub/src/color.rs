@@ -74,29 +74,13 @@ fn current_name() -> &'static TextRec {
     }
 }
 
-/// Рядки «Приховане» і «Колір» у налаштуваннях.
-pub extern "C" fn settings_layout(view: *mut u8) -> i32 {
-    settings::layout::<false>(view, true, Some(add_row))
-}
-
-extern "C" fn only_hidden(view: *mut u8) -> i32 {
-    settings::layout::<false>(view, true, None)
-}
-
-extern "C" fn only_color(view: *mut u8) -> i32 {
-    settings::layout::<false>(view, false, Some(add_row))
-}
-
-#[unsafe(no_mangle)]
-#[used]
-static uk_settings: [extern "C" fn(*mut u8) -> i32; 2] = [only_hidden, only_color];
-
 fn choice() -> usize {
     let c = stub_ram().accent_choice;
     if c == CUSTOM { usize::from(CUSTOM) } else { usize::from(c).min(COLORS.len()) }
 }
 
-fn add_row(data: *mut u8, last: *mut u8) {
+/// Рядок «Колір» у налаштуваннях.
+pub fn add_row(data: *mut u8, last: *mut u8) {
     let row = settings::add_row(data, last, APP_VIEW_ICON, &TITLE, current_name(), opened, 0);
     if row.is_null() {
         return;

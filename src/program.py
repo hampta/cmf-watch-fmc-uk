@@ -44,7 +44,7 @@ QUICK_REPLIES = (
 FIELDS = (
     ("applist_layout", {"apps"}),
     ("applist_grid_layout", {"apps"}),
-    ("settings_layout", {"apps", "color"}),
+    ("settings_layout", {"apps", "color", "alert"}),
     ("gesture", {"workout", "lock"}),
     ("key", {"workout", "color", "lock"}),
     ("popup", {"alert", "history"}),
@@ -92,12 +92,9 @@ class Stub(NamedTuple):
         """Код, у якому замість невибраних екранів ті, що у звичайній FMC, і записано маску `uk_chosen`."""
         code, plain = bytearray(self.code), self.at("uk_plain")
         offsets = struct.unpack_from(f"<{len(FIELDS)}H", code, self.at("uk_fields"))
-        for offset, (name, need) in zip(offsets, FIELDS, strict=True):
+        for offset, (_, need) in zip(offsets, FIELDS, strict=True):
             if not need & chosen:
                 code[offset : offset + 4] = code[plain + offset : plain + offset + 4]
-            elif name == "settings_layout" and not need <= chosen:
-                variant = self.at("uk_settings") + 4 * ("color" in chosen)
-                code[offset : offset + 4] = code[variant : variant + 4]
         struct.pack_into("<I", code, self.at("uk_chosen"), parts.mask(chosen))
         return bytes(code)
 

@@ -6,10 +6,10 @@ use wp2_core::air_alert::{self, Alert};
 use wp2_core::notes::{ENTRIES, ENTRY};
 use wp2_core::stock::{MOTOR_OURS, MOTOR_PATTERNS, MOTOR_PLAY, MOTOR_STOP, PROP_MOTOR};
 use wp2_core::vibration::plain;
-use wp2_stub::uk::{self, part_on, PART_ALERT, PART_HISTORY};
+use wp2_stub::uk::{part_on, PART_ALERT};
 use wp2_stub::{notes, shade};
 
-use crate::{history, messages};
+use crate::{history, messages, threats};
 
 const MESSAGE_BOX: u32 = 0x105;
 const LIST: *const [[u8; ENTRY]; ENTRIES] = 0x3800_BFD4 as *const _;
@@ -22,33 +22,34 @@ const RAID: [u16; 6] = [1000, 250, 4, 500, 10_000, 0];
 const THREAT: [u16; 6] = [300, 120, 4, 350, 8_000, 0];
 const CLEAR: [u16; 6] = [250, 150, 2, 250, 650, 0];
 
+/// Своя вібрація для найновішого повідомлення, якщо вона йому потрібна.
 fn newest(mid: u32) -> Option<Alert> {
     if mid != MESSAGE_BOX || !part_on(PART_ALERT) {
         return None;
     }
     let entry = unsafe { &*LIST }.iter().find(|entry| entry[0] == 1)?;
-    air_alert::read(&entry[TITLE..BODY], &entry[BODY..])
+    air_alert::read(&entry[TITLE..BODY], &entry[BODY..]).filter(|alert| *alert != Alert::Threat || threats::buzz())
 }
 
 /// Відкриття вікна повідомлення.
 pub extern "C" fn popup(mid: u32) -> u32 {
+    // повтор лише оновлює час у списку: ні вікна, ні вібрації
+    if mid == MESSAGE_BOX && history::repeated() {
+        return 0;
+    }
     let result = notes::wp2_popup(mid);
-    let duplicate = mid == MESSAGE_BOX && history::ingest();
-    uk::ram().suppress_buzz = duplicate.into();
     messages::refresh();
-    if !duplicate {
-        if let Some(alert) = newest(mid) {
-            play(match alert {
-                Alert::Raid => RAID,
-                Alert::Threat => THREAT,
-                Alert::Clear => CLEAR,
-            });
-        }
+    if let Some(alert) = newest(mid) {
+        play(match alert {
+            Alert::Raid => RAID,
+            Alert::Threat => THREAT,
+            Alert::Clear => CLEAR,
+        });
     }
     result
 }
 
-/// Вібрація вікна, його номер у r4: для тривоги вона вже своя, дублікат глушиться.
+/// Вібрація вікна, його номер у r4: для тривоги вона вже своя.
 #[unsafe(naked)]
 pub unsafe extern "C" fn buzz() {
     core::arch::naked_asm!(
@@ -66,8 +67,7 @@ pub unsafe extern "C" fn buzz() {
 }
 
 extern "C" fn ours(mid: u32) -> u32 {
-    let suppressed = mid == MESSAGE_BOX && part_on(PART_HISTORY) && uk::ram().suppress_buzz != 0;
-    (suppressed || newest(mid).is_some()).into()
+    newest(mid).is_some().into()
 }
 
 fn play(pattern: [u16; 6]) {

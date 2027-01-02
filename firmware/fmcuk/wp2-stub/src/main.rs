@@ -7,11 +7,13 @@ mod color;
 mod flashlight;
 mod history;
 mod messages;
+mod threats;
 mod workout;
 
 use core::mem::offset_of;
 use wp2_stub::font::{Font, TEXT28, TEXT32};
-use wp2_stub::{accent, applist, charge, music, music_widget, shade, StubHeader};
+use wp2_stub::uk::{part_on, PART_ALERT, PART_APPS, PART_COLOR};
+use wp2_stub::{accent, applist, charge, music, music_widget, settings, shade, StubHeader};
 
 #[unsafe(link_section = ".header")]
 #[used]
@@ -19,7 +21,7 @@ static HEADER: StubHeader = StubHeader {
     // застосунки у списку програм поруч зі стоковими; довге натискання ховає будь-який рядок
     applist_layout: list,
     applist_grid_layout: grid,
-    settings_layout: Some(color::settings_layout),
+    settings_layout: Some(settings_rows),
     gesture: Some(&workout::GESTURE),
     key: Some(workout::key),
     popup: Some(alert::popup),
@@ -34,6 +36,16 @@ static HEADER: StubHeader = StubHeader {
 
 /// усі стокові програми лишаються у списку
 const KEEP: [u8; 25] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24];
+
+/// Рядки вибраних частин у налаштуваннях, після стокових.
+extern "C" fn settings_rows(view: *mut u8) -> i32 {
+    settings::layout::<false>(view, part_on(PART_APPS), Some(|data, last| {
+        let last = if part_on(PART_ALERT) { threats::add_row(data, last) } else { last };
+        if part_on(PART_COLOR) {
+            color::add_row(data, last);
+        }
+    }))
+}
 
 fn data(view: *mut u8) -> *mut u8 {
     unsafe { *(view.add(0x14) as *const *mut u8) }

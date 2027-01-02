@@ -12,7 +12,6 @@ use wp2_core::cards::{FOCUS, PRELOAD};
 use wp2_core::dial::{self, grey, mix, place, Kind, Part, Talk, ALL, MAX_ENTRIES, PARTS, PITCH, SIDE, UNIT, VIEW};
 use wp2_core::layout::stub_ram;
 use wp2_core::load::sync_psram;
-use wp2_core::notes::digest;
 use wp2_stub::accent::system;
 use wp2_stub::emoji::wp2_txt_next;
 use wp2_stub::font::{TEXT24, TEXT28};
@@ -35,6 +34,7 @@ const REFRESH: u32 = 0x1C;
 /// lv_obj_t: власна пам'ять вікна, після створення з нулів
 const USER_DATA: usize = 0x10;
 /// lv_obj_t: y1 і y2
+const LEFT: usize = 0x14;
 const TOP: usize = 0x18;
 const BOTTOM: usize = 0x20;
 
@@ -85,12 +85,16 @@ const fn rgb565(r: u32, g: u32, b: u32) -> u16 {
     ((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)) as u16
 }
 
-fn entry_alert(i: usize) -> Option<Alert> {
+/// Тривога в повідомленні `i`. Слова шукаються один раз, а не на кожен кадр.
+fn entry_alert(s: &mut State, i: usize) -> Option<Alert> {
     if !part_on(PART_ALERT) {
         return None;
     }
-    let e = &list()[i];
-    air_alert::read(dial::title(e), dial::body(e))
+    if s.alerts[i].is_none() {
+        let e = &list()[i];
+        s.alerts[i] = Some(air_alert::read(dial::title(e), dial::body(e)));
+    }
+    s.alerts[i].flatten()
 }
 
 fn band_color(alert: Option<Alert>, near: i32) -> u16 {
@@ -190,11 +194,16 @@ struct State {
     /// на кому зупинився барабан
     at: i32,
     turned: i32,
+    /// рядки екрана зі смугами барабана
+    bands: (i32, i32),
     root: Obj,
     canvas: Obj,
     page: Obj,
     scroller: Obj,
     clock: Obj,
+    /// «Очистити все» над першим рядком барабана; перший дотик лише питає, чи точно
+    sweep: Obj,
+    asked: bool,
     timer: *mut u8,
     image: ImageDsc,
     fonts: [FontFile; FILES.len()],
@@ -215,6 +224,12 @@ struct State {
     pressed: bool,
     /// підтвердження на екрані, потім цей таймер його прибере
     done: *mut u8,
+    /// `entry_alert` кожного повідомлення, коли його вже шукали
+    alerts: [Option<Option<Alert>>; MAX_ENTRIES],
+    /// повідомлення відкритої розмови, розбиті на рядки, і їхні шрифти
+    wrapped: [Option<(Text, u8)>; MAX_ENTRIES],
+    /// чи текст у рамці білий
+    white: [bool; TEXTS],
     people: [(u8, u8); MAX_ENTRIES],
     count: usize,
     rows: [Row; ROWS],
@@ -241,13 +256,19 @@ fn create(parent: Obj) -> Option<&'static mut State> {
     unsafe { core::ptr::write_bytes(s as *mut u8, 0, size_of::<State>()) };
     let s = unsafe { &mut *s };
     (s.talk, s.talk_page) = (None, None);
+    unsafe {
+        (&raw mut s.alerts).write([None; MAX_ENTRIES]);
+        // по одному: увесь масив не вміститься у стос
+        let wrapped = (&raw mut s.wrapped).cast::<Option<(Text, u8)>>();
+        (0..MAX_ENTRIES).for_each(|i| wrapped.add(i).write(None));
+    }
     s.image = ImageDsc { header: TRUE_COLOR | (W as u32) << 10 | (W as u32) << 21, size: pixels as u32, data };
     for (i, file) in FILES.iter().enumerate().take(WIDE) {
         s.open[i] = open_font(&mut s.fonts[i], *file);
     }
     s.root = boxed(parent, W, W, 0, 0);
     s.canvas = call!(LV_IMG_CREATE, fn(Obj) -> Obj)(s.root);
-    clear(s);
+    clear(s, ALL);
     call!(LV_IMG_SET_SRC, fn(Obj, *const ImageDsc))(s.canvas, &s.image);
     Some(s)
 }
@@ -273,14 +294,19 @@ fn pixels(s: &mut State) -> &'static mut [u16] {
     unsafe { core::slice::from_raw_parts_mut(s.image.data, SIDE * SIDE) }
 }
 
-fn clear(s: &mut State) {
-    pixels(s).fill(0);
+fn clear(s: &mut State, rows: (i32, i32)) {
+    pixels(s)[rows.0 as usize * SIDE..rows.1 as usize * SIDE].fill(0);
 }
 
-/// Полотно готове: показати.
-fn flush(s: &mut State) {
-    sync_psram(s.image.data as *mut u8, s.image.size);
-    call!(LV_OBJ_INVALIDATE, fn(Obj))(s.canvas);
+/// Рядки полотна `rows` готові: показати. Решту екрана годинник не перемальовує.
+fn flush(s: &mut State, rows: (i32, i32)) {
+    let row = SIDE * 2;
+    let from = unsafe { (s.image.data as *mut u8).add(rows.0 as usize * row) };
+    sync_psram(from, (rows.1 - rows.0) as u32 * row as u32);
+    call!(UPDATE_LAYOUT, fn(Obj))(s.canvas);
+    let at = |offset: usize| unsafe { *(s.canvas.add(offset) as *const i32) };
+    let area = [at(LEFT), at(TOP) + rows.0, at(LEFT) + W - 1, at(TOP) + rows.1 - 1];
+    call!(LV_OBJ_INVALIDATE_AREA, fn(Obj, *const i32))(s.canvas, area.as_ptr());
 }
 
 // --- текст --------------------------------------------------------------------
@@ -467,7 +493,7 @@ fn name(i: usize, out: &mut [u8; 0x3C]) -> usize {
 /// Кружечок із літерою; літера — його нащадок.
 #[inline(never)]
 fn avatar(parent: Obj, size: i32) -> Obj {
-    let o = boxed(parent, size, size, size as u32 / 2, DISC);
+    let o = boxed(parent, size, size, CIRCLE, DISC);
     let letter = label(o, &TEXT28, b"\0");
     style(letter, LV_STYLE_TEXT_COLOR, WHITE, 0);
     align(letter, CENTER, 0, 0);
@@ -475,6 +501,8 @@ fn avatar(parent: Obj, size: i32) -> Obj {
 }
 
 /// Скільки непрочитаного: кружечок кольору акценту.
+const CIRCLE: u32 = 0x7FFF; // LV_RADIUS_CIRCLE: коло за будь-якого розміру
+
 #[inline(never)]
 fn counter(parent: Obj) -> (Obj, Obj) {
     let badge = boxed(parent, 36, 36, 21, 0);
@@ -500,14 +528,6 @@ fn initial(s: &State, circle: Obj, who: &[u8]) {
 }
 
 // --- дії ----------------------------------------------------------------------
-
-fn digest_all() -> u32 {
-    list().iter().filter(|e| e[0] != 0).fold(0, |all, e| all.rotate_left(5) ^ digest(e) ^ u32::from(e[0]))
-}
-
-fn forget(i: usize) {
-    history::forget(i);
-}
 
 /// Прибирає зі списку все від того, хто написав `i`.
 fn read_all(i: usize) {
@@ -540,6 +560,9 @@ pub extern "C" fn uk_message_box(_id: u32, event: u32, _arg: *mut c_void, o: Obj
     }
     let old = unsafe { (*memory).as_mut() };
     match event {
+        // повтор вікна не відкриває, а відкрите лишає, як є
+        CREATE if history::repeated() => return -1,
+        REFRESH if history::repeated() => {}
         CREATE | REFRESH => {
             if let Some(s) = old {
                 destroy(s);
@@ -563,6 +586,7 @@ pub extern "C" fn uk_message_box(_id: u32, event: u32, _arg: *mut c_void, o: Obj
 }
 
 fn message(s: &mut State) {
+    history::update();
     if let Some(i) = dial::newest_first(list()).next() {
         new_page(s);
         open(s, &[i as u8]);
@@ -595,7 +619,7 @@ pub extern "C" fn uk_messages(view: u32, event: u32, data: *mut c_void) -> i32 {
                 if s.left != 0 && now() - s.left > RETURN {
                     s.talk = None;
                     s.at = 0;
-                    s.drawn = !digest_all();
+                    s.drawn = !history::update();
                 }
                 s.left = 0;
                 refresh();
@@ -653,7 +677,7 @@ fn stop_clock(s: &mut State) {
 /// Малює екран наново, якщо у списку щось змінилося.
 pub fn refresh() {
     let Some(s) = state().filter(|s| s.done.is_null()) else { return };
-    if s.drawn != digest_all() {
+    if s.drawn != history::update() {
         // розмова лишається відкритою, поки від людини ще щось є
         if s.talk.is_some() {
             let same = |i: &usize| list()[*i][8..0x44] == s.talk_title;
@@ -686,12 +710,16 @@ fn new_page(s: &mut State) {
     s.pressed = false;
     s.page = boxed(s.root, W, W, 0, 0);
     style(s.page, LV_STYLE_BG_OPA, 0, 0);
-    clear(s);
+    // номери повідомлень тут могли помінятися
+    s.alerts.fill(None);
+    s.wrapped.iter_mut().for_each(|text| *text = None);
+    s.bands = ALL;
+    clear(s, ALL);
 }
 
 fn rebuild(s: &mut State) {
+    s.drawn = history::update();
     new_page(s);
-    s.drawn = digest_all();
     s.clock = core::ptr::null_mut();
     s.turned = 0;
     s.count = dial::people(list(), &mut s.people);
@@ -701,7 +729,7 @@ fn rebuild(s: &mut State) {
             let none = label(s.page, &TEXT28, "Немає сповіщень\0".as_bytes());
             style(none, LV_STYLE_TEXT_COLOR, SOFT, 0);
             align(none, CENTER, 0, 0);
-            flush(s);
+            flush(s, ALL);
         }
         Some(i) => talk(s, i.into()),
         None => drum(s),
@@ -785,6 +813,15 @@ fn touch_y() -> i32 {
 extern "C" fn tapped(_event: *mut u8) {
     let Some(s) = state().filter(|s| s.talk.is_none()) else { return };
     let (y, at) = (touch_y(), scroll(s) * UNIT / PITCH);
+    if s.done.is_null() && sweep_y(at).is_some_and(|middle| (y - middle).abs() <= SWEEP_H / 2 + 6) {
+        if s.asked {
+            history::clear();
+            confirm(s, "Очищено\0".as_bytes());
+        } else {
+            ask(s, true);
+        }
+        return;
+    }
     let hit = (0..s.count).find(|&i| {
         let p = place(i as i32 * UNIT - at);
         (p.y - p.half..p.y + p.half).contains(&y)
@@ -807,6 +844,10 @@ fn drum(s: &mut State) {
     style(top, LV_STYLE_TEXT_COLOR, GREY, 0);
     align(top, TOP_MID, 0, 10);
     s.clock = top;
+    s.sweep = boxed(s.page, 236, SWEEP_H, CIRCLE, 0);
+    let text = label(s.sweep, &TEXT24, b"\0");
+    align(text, CENTER, 0, 0);
+    ask(s, false);
     time(s);
     let o = scroller(s, ALL, W + PITCH * (s.count as i32 - 1));
     on(s, o, SCROLL, scrolled);
@@ -828,10 +869,43 @@ fn new_row(page: Obj) -> Row {
     Row { shows: -1, avatar, name, cut, words: text, badge, count, ..NO_ROW }
 }
 
+const SWEEP_H: i32 = 52;
+
+/// Де середина кнопки «Очистити все», поки список стоїть на початку.
+fn sweep_y(at: i32) -> Option<i32> {
+    (at < UNIT / 2).then(|| place(-UNIT - at).y)
+}
+
+#[inline(never)]
+fn ask(s: &mut State, asked: bool) {
+    s.asked = asked;
+    let (on, ink) = system();
+    let (fill, color) = if asked { (on.into(), ink.into()) } else { (grey(SURFACE_V).into(), SOFT) };
+    style(s.sweep, LV_STYLE_BG_COLOR, fill, 0);
+    let text = child(s.sweep, 0);
+    style(text, LV_STYLE_TEXT_COLOR, color, 0);
+    set_text(text, if asked { "Точно очистити?\0".as_bytes() } else { "Очистити все\0".as_bytes() });
+}
+
 fn draw_drum(s: &mut State) {
     let at = scroll(s) * UNIT / PITCH;
-    clear(s);
+    match sweep_y(at) {
+        Some(y) => move_to(s.sweep, MIDDLE - 118, y - SWEEP_H / 2),
+        None => move_to(s.sweep, 0, W),
+    }
+    if s.asked && at.abs() > UNIT / 8 {
+        ask(s, false);
+    }
     let middle = (at + UNIT / 2).div_euclid(UNIT);
+    // смуги, які видно зараз, а разом із ними ті, що були на попередньому кадрі
+    let edge = |i: i32, side: i32| {
+        let p = place(i.clamp(0, s.count as i32 - 1) * UNIT - at);
+        (p.y + side * p.half + side).clamp(0, W)
+    };
+    let now = (edge(middle - 2, -1), edge(middle + 2, 1));
+    let old = core::mem::replace(&mut s.bands, now);
+    let rows = (now.0.min(old.0), now.1.max(old.1));
+    clear(s, rows);
     for i in middle - 2..=middle + 2 {
         let slot = i.rem_euclid(ROWS as i32) as usize;
         let there = (0..s.count as i32).contains(&i);
@@ -841,7 +915,7 @@ fn draw_drum(s: &mut State) {
             put_row(s, slot, i as usize, i * UNIT - at);
         }
     }
-    flush(s);
+    flush(s, rows);
 }
 
 fn show_row(row: &Row, there: bool, count: u8) {
@@ -860,7 +934,7 @@ fn put_row(s: &mut State, slot: usize, i: usize, at: i32) {
         fill_row(s, slot, i, near);
     }
     let (top, bottom) = (p.y - p.half, p.y + p.half);
-    let alert = entry_alert(usize::from(s.people[i].0));
+    let alert = entry_alert(s, usize::from(s.people[i].0));
     dial::band(pixels(s), top, bottom, mix(26, 34, p.near), band_color(alert, p.near), ALL);
     if at.abs() > EDGE {
         return;
@@ -870,7 +944,6 @@ fn put_row(s: &mut State, slot: usize, i: usize, at: i32) {
     // текст не виходить за край і там, де смуга найвужча
     let left = MIDDLE - dial::room(top + 14, bottom - 14) + mix(10, 16, p.near);
     resize(row.avatar, size, size);
-    style(row.avatar, LV_STYLE_RADIUS, size as u32 / 2, 0);
     move_to(row.avatar, left, p.y - size / 2);
     let x = left + size + 14;
     // посередині ім'я над двома рядками тексту, збоку над одним
@@ -899,7 +972,8 @@ fn fill_row(s: &mut State, slot: usize, i: usize, near: bool) {
     let width = if near { WIDTH } else { 212 };
 
     initial(s, row.avatar, who);
-    style(row.avatar, LV_STYLE_BG_COLOR, disc_color(entry_alert(usize::from(newest))), 0);
+    let disc = disc_color(entry_alert(s, usize::from(newest)));
+    style(row.avatar, LV_STYLE_BG_COLOR, disc, 0);
     style(row.name, LV_STYLE_TEXT_COLOR, if near { WHITE } else { SOFT }, 0);
     // поруч із числом ім'я коротше
     say_lines(s, row.name, NAME, who, if count > 1 { width - 60 } else { width }, 1);
@@ -969,7 +1043,8 @@ fn open(s: &mut State, from: &[u8]) {
         let circle = avatar(s.page, 48);
         align(circle, TOP_MID, 0, 14);
         initial(s, circle, who);
-        style(circle, LV_STYLE_BG_COLOR, disc_color(entry_alert(newest)), 0);
+        let disc = disc_color(entry_alert(s, newest));
+        style(circle, LV_STYLE_BG_COLOR, disc, 0);
         if from.len() > 1 {
             let (badge, count) = counter(s.page);
             move_to(badge, MIDDLE + 32, 20);
@@ -986,11 +1061,12 @@ fn open(s: &mut State, from: &[u8]) {
         style(*frame, LV_STYLE_BG_OPA, 0, 0);
         words(*frame, TEXT_W, WHITE, false);
     }
-    s.shows = [0; TEXTS];
+    (s.shows, s.white) = ([0; TEXTS], [true; TEXTS]);
     let mut tall = [(Part::default(), 0); PARTS];
     let mut n = 0;
     for &i in from {
-        let (text, line, _) = message_lines(s, i);
+        let (text, font) = message_lines(s, i);
+        let line = FILES[font].1 as i32;
         let lines = text.iter().filter(|&&b| b == b'\n').count() + 1;
         for part in dial::parts(i, lines) {
             if n < PARTS {
@@ -1020,25 +1096,36 @@ fn open(s: &mut State, from: &[u8]) {
     on(s, touch, PRESS_LOST, press);
     on(s, touch, CLICKED, read);
     draw_talk(s);
+    draw_button(s);
+    flush(s, ALL);
 }
 
-/// Повідомлення, розбите на рядки; висота рядка; шрифт.
+/// Повідомлення, розбите на рядки, і його шрифт.
 #[inline(never)]
-fn message_lines(s: &mut State, i: u8) -> (Text, i32, usize) {
-    let (text, font) = clean(s, BODY, dial::body(&list()[usize::from(i)]));
-    (wrap(s, font, &text, TEXT_W, dial::MOST_LINES), FILES[font].1 as i32, font)
+fn message_lines(s: &mut State, i: u8) -> (&'static Text, usize) {
+    let i = usize::from(i);
+    if s.wrapped[i].is_none() {
+        let (text, font) = clean(s, BODY, dial::body(&list()[i]));
+        s.wrapped[i] = Some((wrap(s, font, &text, TEXT_W, dial::MOST_LINES), font as u8));
+    }
+    match &s.wrapped[i] {
+        // стан живе довше за сторінку, а міняється `wrapped` лише разом із нею
+        Some((text, font)) => (unsafe { &*(text as *const Text) }, usize::from(*font)),
+        None => (&Text::EMPTY, BODY),
+    }
 }
 
 /// Рамка `slot` показує смугу `k`.
 #[inline(never)]
 fn fill_text(s: &mut State, slot: usize, k: usize, top: i32) {
     let part = s.parts[k];
-    let (text, _, font) = message_lines(s, part.message);
+    let (text, font) = message_lines(s, part.message);
     let o = child(s.texts[slot], 0);
     resize(o, TEXT_W, CONTENT);
-    say(s, o, font, dial::lines_of(&text, part));
+    say(s, o, font, dial::lines_of(text, part));
     move_to(s.texts[slot], TEXT_X, top + INSET);
     s.shows[slot] = k as u8 + 1;
+    show(s.texts[slot], true);
 }
 const TEXTS: usize = 6;
 /// від краю смуги до тексту
@@ -1051,7 +1138,7 @@ const DARKER: u32 = 42; // із 64, поки кнопку тримають
 fn draw_talk(s: &mut State) {
     let Some(page) = s.talk_page else { return };
     let y = scroll(s);
-    clear(s);
+    clear(s, VIEW);
     let mut used = [false; TEXTS];
     for (k, &(top, bottom)) in page.bubbles[..page.count].iter().enumerate() {
         let (seen, whole) = page.seen(k, y);
@@ -1065,27 +1152,37 @@ fn draw_talk(s: &mut State) {
         used[slot] = true;
         // те, що видно не цілком, відступає на другий план, як сусіди на барабані
         let frame = s.texts[slot];
-        style(child(frame, 0), LV_STYLE_TEXT_COLOR, if whole { WHITE } else { GREY }, 0);
+        if s.white[slot] != whole {
+            s.white[slot] = whole;
+            style(child(frame, 0), LV_STYLE_TEXT_COLOR, if whole { WHITE } else { GREY }, 0);
+        }
         // над кнопкою лише цілі рядки, а не їхні верхівки
         let line = (bottom - top - 2 * INSET) / i32::from(s.parts[k].lines).max(1);
         let room = (VIEW.1 - VIEW.0 - (top + INSET - y)).max(0);
         resize(frame, TEXT_W, if bottom - y > VIEW.1 - VIEW.0 { room / line * line } else { bottom - top - INSET });
-        let alert = entry_alert(usize::from(s.parts[k].message));
+        let alert = entry_alert(s, usize::from(s.parts[k].message));
         let surface = band_color(alert, if whole { UNIT } else { 0 });
         dial::band(pixels(s), top - y + VIEW.0, bottom - y + VIEW.0, RADIUS, surface, VIEW);
     }
-    for (&frame, used) in s.texts.iter().zip(used) {
-        show(frame, used);
+    for slot in 0..TEXTS {
+        if !used[slot] && s.shows[slot] != 0 {
+            s.shows[slot] = 0;
+            show(s.texts[slot], false);
+        }
     }
+    flush(s, VIEW);
+}
+
+fn draw_button(s: &mut State) {
     let on = system().0;
     dial::band(pixels(s), BUTTON.0, BUTTON.1, RADIUS, if s.pressed { dial::shade(on, DARKER) } else { on }, ALL);
-    flush(s);
+    flush(s, BUTTON);
 }
 
 extern "C" fn press(event: *mut u8) {
     let Some(s) = of(event) else { return };
     s.pressed = call!(LV_EVENT_GET_CODE, fn(*mut u8) -> u32)(event) == PRESS;
-    draw_talk(s);
+    draw_button(s);
 }
 
 /// «Прочитано»: прибирає те, що на сторінці, і показує підтвердження.
@@ -1096,15 +1193,19 @@ extern "C" fn read(event: *mut u8) {
         // вікно показує лише найновіше
         None => {
             if let Some(i) = dial::newest_first(list()).next() {
-                forget(i);
+                history::read_one(i);
             }
         }
     }
+    confirm(s, "Прочитано\0".as_bytes());
+}
+
+fn confirm(s: &mut State, said: &[u8]) {
     new_page(s);
     let (on, ink) = system();
     dial::tick(pixels(s), MIDDLE, 205, 62, on, ink);
-    flush(s);
-    let text = label(s.page, &TEXT28, "Прочитано\0".as_bytes());
+    flush(s, ALL);
+    let text = label(s.page, &TEXT28, said);
     style(text, LV_STYLE_TEXT_COLOR, WHITE, 0);
     align(text, TOP_MID, 0, 292);
     s.done = call!(LV_TIMER_CREATE, fn(extern "C" fn(*mut u8), u32, *mut State) -> *mut u8)(done, 900, s);
