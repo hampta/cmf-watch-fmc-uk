@@ -1,5 +1,5 @@
 // Запускає ../worker.js і тримає зібраний образ, поки вибір не змінився.
-import { chosen, config, customReplies, font, onChange, parts } from "./config.js";
+import { chosen, config, customReplies, DEFAULT_SOUND, font, onChange, parts } from "./config.js";
 import { hex } from "./dom.js";
 
 export const build = { running: false, step: 0, says: "", result: undefined, error: undefined };
@@ -13,8 +13,18 @@ const fontFiles = (id) => {
 
 export function run(stock, show) {
   const replies = customReplies() ? config.replies : null;
-  const message = { parts: chosen(), text: fontFiles(config.text), figures: fontFiles(config.figures), replies, stock: stock.slice(0) };
-  const full = message.parts.length === parts.length && !config.text && !config.figures && !replies;
+  const accent = config.accent && config.accent !== "1" ? config.accent : "";
+  const sound = config.sound && config.sound !== DEFAULT_SOUND ? config.sound : "";
+  const message = {
+    parts: chosen(),
+    text: fontFiles(config.text),
+    figures: fontFiles(config.figures),
+    replies,
+    accent,
+    sound,
+    stock: stock.slice(0),
+  };
+  const full = message.parts.length === parts.length && !config.text && !config.figures && !replies && !accent && !sound;
   const started = performance.now();
   Object.assign(build, { running: true, step: 0, says: "", result: undefined, error: undefined });
   show();
@@ -56,6 +66,6 @@ export function invalidateIfChanged() {
   last = choice();
 }
 
-const choice = () => JSON.stringify([chosen(), config.text, config.figures, config.replies]);
+const choice = () => JSON.stringify([chosen(), config.text, config.figures, config.accent, config.sound, config.replies]);
 let last = choice();
 onChange(invalidateIfChanged);

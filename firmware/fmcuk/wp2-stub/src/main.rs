@@ -7,6 +7,8 @@ mod color;
 mod flashlight;
 mod history;
 mod messages;
+mod sound;
+mod timer;
 mod workout;
 
 use core::mem::offset_of;

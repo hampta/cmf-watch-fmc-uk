@@ -1,5 +1,5 @@
-// Годинник показує частину, якої торкнулися, вибраними шрифтами.
-import { config, font, parts } from "./config.js";
+// Годинник показує частину, якої торкнулися, вибраними шрифтами та кольором акценту.
+import { accentInfo, config, font, parseSound, parts } from "./config.js";
 import { $ } from "./dom.js";
 
 const COLORS = ["#ff4a1c", "#ff5068", "#ffb000", "#3bd98a", "#1fd0e6", "#689dff", "#bd90ff", "#ff7ad2"];
@@ -46,6 +46,21 @@ const SCENES = {
   },
   emoji: () => `<p class="emoji">🇺🇦 📦 🍞<br>🎄 ❤️‍🔥 🚲</p>`,
   loader: () => list([GRID, "App Loader"], [GRID, "Бейдж"], [GRID, "Зміна"]),
+  bg_timer: () => `<div class="ring"><p class="soft">Таймер у фоні</p><p class="time small">04:12</p><p class="soft">Статус у шторці</p></div>`,
+  power: () => `<div class="ring"><p class="time small">72%</p><p class="soft">~18 хв до 100%</p><p class="soft">Автозатемнення 23–07</p></div>`,
+  weekdays: () => `<p class="accent">${config.on.has("weekdays") ? "ПН" : "MON"}</p><p class="time">10:39</p>`,
+  alert_sound: () => {
+    const s = parseSound();
+    const when = ["Вимкнено", "Завжди", "Вночі 23–07", "Крім DND", "Вночі / знято"][s.when];
+    return `<p>Звук тривоги</p><p class="large">${when}</p><span class="pill" style="background:#d03238">Тест</span>`;
+  },
+  sound: () => {
+    const s = parseSound();
+    const when = ["Вимкнено", "Завжди", "Вночі 23–07", "Крім DND", "Вночі / знято"][s.when];
+    const listNames = ["Балістика", "Ракети", "Тривога", "Відбій"].filter((_, i) => s.triggers & (1 << i)).join(" · ") || "Нічого";
+    return `<p class="soft">Звук тривоги</p><p class="large">${when}</p><p class="soft">${listNames}</p>`;
+  },
+  accent: () => `<p class="soft">Акцент системи</p><p class="large accent">${esc(accentInfo().name)}</p><span class="pill">Кнопка</span>`,
   replies: () => `<p class="soft">Швидка відповідь</p><span class="pill">${esc((config.replies[0] || "Добре").slice(0, 24))}</span>`,
   face: () => `<p class="accent">${config.on.has("ukrainian") ? "Пт" : "Fri"} ${config.on.has("dates") ? "01.01" : "01/01"}</p><p class="time">10:39</p>`,
 };
@@ -74,7 +89,19 @@ export async function load(id) {
   return `"font-${id}"`;
 }
 
+function inkFor(hex) {
+  const clean = hex.replace("#", "");
+  if (clean.length !== 6) return "#160500";
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return r * 299 + g * 587 + b * 114 > 128000 ? "#000" : "#fff";
+}
+
 export async function redraw() {
+  const hex = accentInfo().hex;
+  document.documentElement.style.setProperty("--accent", hex);
+  document.documentElement.style.setProperty("--ink", inkFor(hex));
   show(scene);
   for (const id of ["text", "figures"]) {
     document.documentElement.style.setProperty(`--${id}-font`, await load(config[id]));

@@ -19,6 +19,7 @@ const BODY: usize = 0x44;
 const FULL: u32 = 255;
 // поштовх, перерва, кількість, пауза між серіями, усього, мс
 const RAID: [u16; 6] = [1000, 250, 4, 500, 10_000, 0];
+const BALLISTIC: [u16; 6] = [220, 100, 5, 250, 9_000, 0];
 const THREAT: [u16; 6] = [300, 120, 4, 350, 8_000, 0];
 const CLEAR: [u16; 6] = [250, 150, 2, 250, 650, 0];
 
@@ -32,21 +33,23 @@ fn newest(mid: u32) -> Option<Alert> {
 
 /// Відкриття вікна повідомлення.
 pub extern "C" fn popup(mid: u32) -> u32 {
-    let result = notes::wp2_popup(mid);
     let duplicate = if mid == MESSAGE_BOX && part_on(PART_HISTORY) {
         history::ingest(true)
     } else {
         uk::ram().suppress_buzz = 0;
         false
     };
+    let result = notes::wp2_popup(mid);
     messages::refresh();
     if !duplicate {
         if let Some(alert) = newest(mid) {
             play(match alert {
+                Alert::Ballistic => BALLISTIC,
                 Alert::Raid => RAID,
                 Alert::Threat => THREAT,
                 Alert::Clear => CLEAR,
             });
+            crate::sound::trigger(alert);
         }
     }
     result
@@ -71,7 +74,8 @@ pub unsafe extern "C" fn buzz() {
 
 extern "C" fn ours(mid: u32) -> u32 {
     let suppressed = mid == MESSAGE_BOX && part_on(PART_HISTORY) && uk::ram().suppress_buzz != 0;
-    (suppressed || newest(mid).is_some()).into()
+    let timer_active = mid == MESSAGE_BOX && uk::ram().timer_ringing != 0;
+    (suppressed || timer_active || newest(mid).is_some()).into()
 }
 
 fn play(pattern: [u16; 6]) {
@@ -79,4 +83,5 @@ fn play(pattern: [u16; 6]) {
     unsafe { ((MOTOR_PATTERNS + 12 * MOTOR_OURS) as *mut [u16; 6]).write_volatile(pattern) };
     let play: extern "C" fn(u32, u32, u32) -> i32 = unsafe { transmute(MOTOR_PLAY as usize) };
     play(0, plain(FULL), MOTOR_OURS);
+    uk::note_buzz(pattern[4]);
 }

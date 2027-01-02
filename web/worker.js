@@ -72,8 +72,10 @@ onmessage = async ({ data }) => {
     };
     const build = python.pyimport("web").build;
     const replies = data.replies ? JSON.stringify(data.replies) : "";
+    const accent = data.accent || "";
+    const sound = data.sound || "";
     const result = build(JSON.stringify(data.parts), python.toPy(await fonts(data.text)),
-      python.toPy(await fonts(data.figures)), replies, say);
+      python.toPy(await fonts(data.figures)), replies, accent, sound, say);
     const image = result.toJs();
     result.destroy();
     postMessage({ image: image.buffer }, [image.buffer]);

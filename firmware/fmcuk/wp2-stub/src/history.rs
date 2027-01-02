@@ -61,7 +61,9 @@ fn seen_id(entry: &Entry) -> u64 {
 /// Дзеркалить нові повідомлення зі стокового буфера у PSRAM; повертає `true`, якщо це дублікат.
 #[inline(never)]
 pub fn ingest(from_popup: bool) -> bool {
-    uk::ram().suppress_buzz = 0;
+    if from_popup {
+        uk::ram().suppress_buzz = 0;
+    }
     let Some(st) = store() else { return false };
     let stock = stock_list();
     let t = now();
@@ -124,10 +126,7 @@ fn push(st: &mut Store, entry: &Entry) {
 /// Повертає активний список повідомлень: PSRAM-історію (40) або стоковий буфер (10).
 pub fn list() -> &'static [Entry] {
     match store() {
-        Some(st) => {
-            let _ = ingest(false);
-            &st.entries[..]
-        }
+        Some(st) => &st.entries[..],
         None => &stock_list()[..],
     }
 }
@@ -163,6 +162,9 @@ pub fn forget(i: usize) {
     }
     let removed = st.entries[i];
     let rank = removed[0];
+    if text_key(&removed) == st.last_key {
+        st.last_key = 0;
+    }
     st.entries[i] = [0; wp2_core::notes::ENTRY];
     for e in &mut st.entries {
         if e[0] > rank {

@@ -18,7 +18,7 @@ use wp2_stub::emoji::wp2_txt_next;
 use wp2_stub::font::{TEXT24, TEXT28};
 use wp2_stub::shade::*;
 use wp2_stub::stock::*;
-use wp2_stub::uk::{part_on, PART_ALERT, PART_OTP};
+use wp2_stub::uk::{self, part_on, PART_ALERT, PART_OTP};
 
 use crate::history;
 
@@ -95,7 +95,7 @@ fn entry_alert(i: usize) -> Option<Alert> {
 
 fn band_color(alert: Option<Alert>, near: i32) -> u16 {
     match alert {
-        Some(Alert::Raid | Alert::Threat) => {
+        Some(Alert::Ballistic | Alert::Raid | Alert::Threat) => {
             if near > UNIT / 2 { rgb565(0x4A, 0x10, 0x14) } else { rgb565(0x2A, 0x09, 0x0C) }
         }
         Some(Alert::Clear) => {
@@ -107,7 +107,7 @@ fn band_color(alert: Option<Alert>, near: i32) -> u16 {
 
 fn disc_color(alert: Option<Alert>) -> u32 {
     match alert {
-        Some(Alert::Raid | Alert::Threat) => ALERT_DISC,
+        Some(Alert::Ballistic | Alert::Raid | Alert::Threat) => ALERT_DISC,
         Some(Alert::Clear) => CLEAR_DISC,
         None => DISC,
     }
@@ -552,6 +552,8 @@ pub extern "C" fn uk_message_box(_id: u32, event: u32, _arg: *mut c_void, o: Obj
             }
         }
         _ if GONE.contains(&event) => {
+            let _ = uk::stop_motor();
+            crate::sound::stop();
             if let Some(s) = old {
                 destroy(s);
                 unsafe { *memory = core::ptr::null_mut() };
@@ -584,12 +586,14 @@ pub extern "C" fn uk_messages(view: u32, event: u32, data: *mut c_void) -> i32 {
     match event {
         PRELOAD => return call!(VIEW_LAYOUT, fn(u32) -> i32)(view),
         LAYOUT if state().is_none() && !data.is_null() => {
+            let _ = history::ingest(false);
             let parent = call!(LV_DISP_GET_SCR_ACT, fn(Obj) -> Obj)(unsafe { *(data as *const Obj) });
             let Some(s) = create(parent) else { return -1 };
             *screen() = s as *mut State as u32;
             rebuild(s);
         }
         FOCUS => {
+            let _ = history::ingest(false);
             if let Some(s) = state() {
                 // після вікна нового повідомлення екран той самий, а коли минув час, знову з початку
                 if s.left != 0 && now() - s.left > RETURN {
@@ -652,6 +656,7 @@ fn stop_clock(s: &mut State) {
 
 /// Малює екран наново, якщо у списку щось змінилося.
 pub fn refresh() {
+    let _ = history::ingest(false);
     let Some(s) = state().filter(|s| s.done.is_null()) else { return };
     if s.drawn != digest_all() {
         // розмова лишається відкритою, поки від людини ще щось є
@@ -738,6 +743,8 @@ fn follow_gestures(s: &State) {
 }
 
 extern "C" fn scrolled(event: *mut u8) {
+    let _ = uk::stop_motor();
+    crate::sound::stop();
     if let Some(s) = of(event) {
         follow_gestures(s);
         if s.talk_page.is_some() { draw_talk(s) } else { draw_drum(s) }
@@ -783,6 +790,8 @@ fn touch_y() -> i32 {
 }
 
 extern "C" fn tapped(_event: *mut u8) {
+    let _ = uk::stop_motor();
+    crate::sound::stop();
     let Some(s) = state().filter(|s| s.talk.is_none()) else { return };
     let (y, at) = (touch_y(), scroll(s) * UNIT / PITCH);
     let hit = (0..s.count).find(|&i| {
@@ -1090,6 +1099,8 @@ extern "C" fn press(event: *mut u8) {
 
 /// «Прочитано»: прибирає те, що на сторінці, і показує підтвердження.
 extern "C" fn read(event: *mut u8) {
+    let _ = uk::stop_motor();
+    crate::sound::stop();
     let Some(s) = of(event).filter(|s| s.done.is_null()) else { return };
     match s.talk.take() {
         Some(i) => read_all(i.into()),

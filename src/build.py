@@ -22,6 +22,8 @@ def main() -> None:
     arguments.add_argument("output", type=Path)
     arguments.add_argument("--fonts", type=Path)
     arguments.add_argument("--without", default="")
+    arguments.add_argument("--accent", default=None)
+    arguments.add_argument("--alert-sound", default=None)
     options = arguments.parse_args()
     folder = options.folder
     kit = image.Kit(
@@ -31,7 +33,16 @@ def main() -> None:
     )
     chosen = parts.ALL - set(filter(None, options.without.split(",")))
     fonts = typeface.mono(options.fonts) if options.fonts else None
-    options.output.write_bytes(image.build(options.stock.read_bytes(), kit, parts.check(chosen), fonts))
+    options.output.write_bytes(
+        image.build(
+            options.stock.read_bytes(),
+            kit,
+            parts.check(chosen),
+            fonts,
+            accent=options.accent,
+            alert_sound=options.alert_sound,
+        )
+    )
 
 
 if __name__ == "__main__":

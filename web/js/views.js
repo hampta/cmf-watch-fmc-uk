@@ -1,12 +1,63 @@
-// Чотири екрани: збірка (огляд), частини, шрифти, швидкі відповіді.
-import { addFont, blocked, change, chosen, config, customReplies, font, fonts, parts, sameSet, SETS, syncReplies } from "./config.js";
+// Пʼять екранів: збірка (огляд), частини, шрифти, колір за замовчуванням, швидкі відповіді.
+import {
+  accentInfo,
+  accents,
+  addFont,
+  blocked,
+  change,
+  chosen,
+  config,
+  customReplies,
+  font,
+  fonts,
+  formatSound,
+  parseSound,
+  parts,
+  sameSet,
+  SETS,
+  syncReplies,
+} from "./config.js";
 import { build, invalidateIfChanged } from "./builder.js";
 import { $, make } from "./dom.js";
 import { stock } from "./stock.js";
 import { load, show } from "./watch.js";
 
 const REPOSITORY = "https://github.com/hampta/cmf-watch-fmc-uk";
-export const TITLES = { "": "Своя прошивка", parts: "Частини", fonts: "Шрифти", replies: "Швидкі відповіді" };
+export const TITLES = {
+  "": "Своя прошивка",
+  parts: "Частини",
+  fonts: "Шрифти",
+  accent: "Колір за замовчуванням",
+  sound: "Звук тривоги",
+  replies: "Швидкі відповіді",
+};
+const SOUND_WHEN = [
+  "Вимкнено",
+  "Завжди (і в DND)",
+  "Лише вночі (23:00–07:00)",
+  "Крім «Не турбувати»",
+  "Вночі або коли знято з руки",
+];
+const SOUND_WHEN_SHORT = ["Вимкнено", "Завжди", "Вночі 23–07", "Крім DND", "Вночі / знято"];
+const SOUND_TRIGGERS = [
+  [0, "Балістика / швидкісна ціль"],
+  [1, "Ракети / БПЛА / КАБ / арт."],
+  [2, "Повітряна тривога"],
+  [3, "Відбій тривоги"],
+];
+const SOUND_TRIGGERS_SHORT = ["Балістика", "Ракети", "Тривога", "Відбій"];
+const SOUND_VOL = [
+  [1, "Тихо"],
+  [2, "Середня"],
+  [3, "Гучно"],
+];
+
+function soundSummary() {
+  const { triggers, when } = parseSound();
+  if (when === 0 || triggers === 0) return "Вимкнено";
+  const names = SOUND_TRIGGERS_SHORT.filter((_, i) => triggers & (1 << i));
+  return `${SOUND_WHEN_SHORT[when]} · ${names.join(", ")}`;
+}
 let problem = ""; // чому не підійшов свій шрифт
 let figures = false; // на екрані шрифтів вибираємо цифри, а не текст
 const encoder = new TextEncoder();
@@ -34,9 +85,13 @@ function overview() {
   const same = config.text === config.figures;
   const faces = same ? fontName(config.text) : `${fontName(config.text)}, цифри ${fontName(config.figures)}`;
   const repliesLabel = customReplies() ? "змінені" : "типові";
+  const soundPart = parts.find((p) => p.name === "alert_sound");
+  const showSound = soundPart && config.on.has("alert_sound") && !blocked(soundPart);
   const details = make("div", { className: "details" },
     open("Частини", `${chosen().length} з ${parts.length}`, () => change({ view: "parts" })),
     open("Шрифти", faces, () => change({ view: "fonts" })),
+    open("Колір за замовчуванням", accentInfo().name, () => change({ view: "accent" })),
+    showSound && open("Звук тривоги", soundSummary(), () => change({ view: "sound" })),
     open("Швидкі відповіді", repliesLabel, () => change({ view: "replies" })),
     open("Стоковий образ", stock.note, () => $("stock").click(), stock.bad));
   return [result(), sets, details, make("footer", {},
@@ -119,8 +174,80 @@ function repliesList() {
   return [meter, make("fieldset", { className: "replies" }, make("legend", { className: "hidden" }, "7 відповідей"), ...rows)];
 }
 
-export const VIEWS = { "": overview, parts: partList, fonts: fontList, replies: repliesList };
-export const firstScene = () => (config.view === "replies" ? "replies" : config.view === "fonts" && !figures ? "messages" : config.view === "parts" ? parts[0].name : "face");
+function accentView() {
+  const isCustom = config.accent.startsWith("#");
+  const presetRows = accents.map((item) => {
+    const input = make("input", {
+      type: "radio",
+      name: "accent",
+      checked: config.accent === item.id,
+      onchange: () => change({ accent: item.id }),
+    });
+    const dot = make("i", { className: "swatch-dot" });
+    dot.style.background = item.hex;
+    return make("label", { className: "option accent-option" }, input, dot, make("span", {}, item.name));
+  });
+  const picker = make("input", {
+    type: "color",
+    className: "color-picker",
+    value: isCustom ? config.accent : "#ff4419",
+    oninput: (event) => change({ accent: event.target.value.toLowerCase() }),
+  });
+  const customRow = make(
+    "label",
+    { className: `open accent-custom${isCustom ? " active" : ""}` },
+    make("span", {}, "Свій колір"),
+    make("small", {}, isCustom ? config.accent.toUpperCase() : "Натисніть, щоб обрати будь-який"),
+    picker,
+  );
+  return [make("fieldset", {}, make("legend", { className: "hidden" }, "Колір за замовчуванням"), ...presetRows), customRow];
+}
+
+function soundView() {
+  const cur = parseSound();
+  const update = (patch) => change({ sound: formatSound({ ...cur, ...patch }) });
+  const whenBox = make(
+    "fieldset",
+    {},
+    make("legend", {}, "Коли вмикати"),
+    ...SOUND_WHEN.map((label, idx) => option("sound-when", label, "", cur.when === idx, () => update({ when: idx }))),
+  );
+  const trigBox = make(
+    "fieldset",
+    {},
+    make("legend", {}, "На що саме"),
+    ...SOUND_TRIGGERS.map(([bit, label]) => {
+      const input = make("input", {
+        type: "checkbox",
+        checked: Boolean(cur.triggers & (1 << bit)),
+        onchange: () => update({ triggers: cur.triggers ^ (1 << bit) }),
+      });
+      input.setAttribute("role", "switch");
+      return make("label", { className: "part" }, make("span", {}, label), input);
+    }),
+  );
+  const volBox = make(
+    "fieldset",
+    {},
+    make("legend", {}, "Гучність"),
+    ...SOUND_VOL.map(([val, label]) => option("sound-vol", label, "", cur.vol === val, () => update({ vol: val }))),
+  );
+  return [whenBox, trigBox, volBox];
+}
+
+export const VIEWS = { "": overview, parts: partList, fonts: fontList, accent: accentView, sound: soundView, replies: repliesList };
+export const firstScene = () =>
+  config.view === "replies"
+    ? "replies"
+    : config.view === "sound"
+      ? "sound"
+      : config.view === "accent"
+        ? "accent"
+        : config.view === "fonts" && !figures
+          ? "messages"
+          : config.view === "parts"
+            ? parts[0].name
+            : "face";
 
 const WEIGHTS = [[/thin|hairline/i, 100], [/(extra|ultra)[-_ ]?light/i, 200], [/light/i, 300], [/semi[-_ ]?bold|demi/i, 600],
   [/(extra|ultra)[-_ ]?bold|black|heavy/i, 800], [/medium/i, 500], [/bold/i, 700]];

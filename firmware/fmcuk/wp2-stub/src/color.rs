@@ -74,36 +74,39 @@ fn current_name() -> &'static TextRec {
     }
 }
 
-/// Рядки «Приховане» і «Колір» у налаштуваннях.
+/// Рядки «Приховане», «Колір» і «Звук тривоги» у налаштуваннях.
 pub extern "C" fn settings_layout(view: *mut u8) -> i32 {
-    settings::layout::<false>(view, true, Some(add_row))
+    let hidden = uk::part_on(uk::PART_APPS);
+    let extra = uk::part_on(uk::PART_COLOR) || uk::part_on(uk::PART_ALERT_SOUND);
+    settings::layout::<false>(view, hidden, extra.then_some(add_extra_rows))
 }
 
-extern "C" fn only_hidden(view: *mut u8) -> i32 {
-    settings::layout::<false>(view, true, None)
+fn add_extra_rows(data: *mut u8, mut last: *mut u8) {
+    if uk::part_on(uk::PART_COLOR) {
+        let row = add_row(data, last);
+        if !row.is_null() {
+            last = row;
+        }
+    }
+    if uk::part_on(uk::PART_ALERT_SOUND) {
+        let _ = crate::sound::add_row(data, last);
+    }
 }
-
-extern "C" fn only_color(view: *mut u8) -> i32 {
-    settings::layout::<false>(view, false, Some(add_row))
-}
-
-#[unsafe(no_mangle)]
-#[used]
-static uk_settings: [extern "C" fn(*mut u8) -> i32; 2] = [only_hidden, only_color];
 
 fn choice() -> usize {
     let c = stub_ram().accent_choice;
     if c == CUSTOM { usize::from(CUSTOM) } else { usize::from(c).min(COLORS.len()) }
 }
 
-fn add_row(data: *mut u8, last: *mut u8) {
+fn add_row(data: *mut u8, last: *mut u8) -> Obj {
     let row = settings::add_row(data, last, APP_VIEW_ICON, &TITLE, current_name(), opened, 0);
     if row.is_null() {
-        return;
+        return row;
     }
     call!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(child(row, 0), HIDDEN);
     let dot = boxed(row, DOT, DOT, DOT as u32 / 2, wp2_stub::accent::system().0.into());
     align(dot, 1, 24, 40);
+    row
 }
 
 extern "C" fn opened(event: *mut u8) {

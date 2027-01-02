@@ -11,8 +11,10 @@ from wp2apps import bitfont, firmware
 
 import dotfont
 import glyphs
+import parts
 import strings
 import typeface
+import watchfaces
 
 TEXTS = Path(__file__).resolve().parents[1] / "text" / "uk.txt"
 QUOTES = set("‘’“”")  # у стокових шрифтах завширшки з ієрогліф: «зв’ язок»
@@ -73,8 +75,13 @@ def build(
     return pack(files)
 
 
-def notification_font(stock: bytes, fonts: typeface.Fonts | None, emoji_ext: bytes | None = None) -> bytes:
-    """Розділ `fonts.bin` зі шрифтом сповіщень і хвостом картинок емодзі (якщо `emoji_ext` передано)."""
+def notification_font(
+    stock: bytes,
+    fonts: typeface.Fonts | None,
+    emoji_ext: bytes | None = None,
+    chosen: frozenset[str] = parts.ALL,
+) -> bytes:
+    """Розділ `fonts.bin` зі шрифтом сповіщень, українськими днями тижня на циферблатах і хвостом емодзі."""
     files = firmware.sdfs_files(stock)
     if pack(files) != stock:
         raise ValueError("не вдалося відтворити стоковий fonts.bin байт у байт")
@@ -82,6 +89,8 @@ def notification_font(stock: bytes, fonts: typeface.Fonts | None, emoji_ext: byt
         files = typeface.replace(files, fonts)
     else:
         add_letters(files, set(ALPHABET) | QUOTES | set("ʼ₴"))
+    if "weekdays" in chosen:
+        watchfaces.localize(files, fonts)
     if emoji_ext is not None:
         files["emoji28.font"] = emoji_ext
     result = pack(files)

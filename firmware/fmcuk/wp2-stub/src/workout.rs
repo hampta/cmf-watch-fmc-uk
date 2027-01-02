@@ -12,7 +12,7 @@ use wp2_stub::key;
 use wp2_stub::swipe::Gesture;
 use wp2_stub::uk::{self, is_pinned, part_on, stack_top, PART_LOCK, PART_WORKOUT};
 
-use crate::color;
+use crate::{color, sound};
 
 const SHADE: u16 = 1;
 const MESSAGES: u16 = 22;
@@ -66,6 +66,8 @@ fn wait_release() {
 pub static GESTURE: Gesture = Gesture { begin, scroll, end };
 
 extern "C" fn begin(touch: *mut u8) -> i32 {
+    let _ = uk::stop_motor();
+    sound::stop();
     if part_on(PART_LOCK) && uk::ram().touch_locked != 0 {
         wait_release();
         return -1;
@@ -103,6 +105,10 @@ extern "C" fn end(touch: *mut u8) {
 
 /// Кнопка й жести, яких не взяв сам екран.
 pub extern "C" fn key(view: u32, key: u32) -> u32 {
+    if matches!(key, KEY_CROWN_PRESS | KEY_BACK) {
+        let _ = uk::stop_motor();
+        sound::stop();
+    }
     if part_on(PART_LOCK) && uk::ram().touch_locked != 0 {
         if key == KEY_CROWN_PRESS {
             // подвійне натискання коліщатка знімає блокування у wp2_key
@@ -121,7 +127,7 @@ pub extern "C" fn key(view: u32, key: u32) -> u32 {
                 return 0;
             }
         }
-        if color::back() {
+        if color::back() || sound::back() {
             wait_release();
             return 0;
         }

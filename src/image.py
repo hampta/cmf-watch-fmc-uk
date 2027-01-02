@@ -32,8 +32,10 @@ def build(
     fonts: typeface.Fonts | None = None,
     say: Callable[[str], None] = print,
     replies: Sequence[str] | None = None,
+    accent: str | None = None,
+    alert_sound: str | None = None,
 ) -> bytes:
-    """`chosen`: назви частин із parts.py. `fonts`: шрифти замість Inter. `replies`: 7 швидких відповідей."""
+    """`chosen`: частини. `fonts`: шрифти. `replies`: 7 відповідей. `accent`: колір. `alert_sound`: звук."""
     parts.check(chosen)
     if hashlib.sha256(stock).hexdigest() != STOCK_SHA256:
         raise ValueError("це не стоковий образ JX402 1.0.0.73")
@@ -47,10 +49,12 @@ def build(
     say("Малюю літери")
     new = {
         "res.bin": resources.build(old["res.bin"], chosen, kit.loader, fonts, replies),
-        "fonts.bin": resources.notification_font(old["fonts.bin"], fonts, emoji_ext),
+        "fonts.bin": resources.notification_font(old["fonts.bin"], fonts, emoji_ext, chosen),
     }
     say("Збираю програму")
-    app = program.build(inner.parts["app.bin"], new, kit.stub, inline_emoji, chosen, replies)
+    app = program.build(
+        inner.parts["app.bin"], new, kit.stub, inline_emoji, chosen, replies, accent, alert_sound
+    )
     for name, size, limit in (
         ("app.bin", len(app), firmware.NOR_APP_SIZE),
         *((name, len(new[name]), resources.PARTITION_SIZE) for name in new),
