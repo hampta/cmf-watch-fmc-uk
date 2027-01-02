@@ -416,13 +416,12 @@ fn load(s: &mut State, font: usize) -> bool {
 }
 
 /// Прибирає те, чого не намалювати: керівні символи, зайві пробіли, літери, яких немає в жодному шрифті.
-/// Повертає текст, обраний шрифт і кеш ширин символів (валідний, коли не довелося перемикатися на WIDE чи підстановку).
+/// Повертає текст, обраний шрифт і чи валідний кеш ширин `widths` (коли не довелося перемикатися на WIDE чи підстановку).
 #[inline(never)]
-fn clean(s: &mut State, font: usize, text: &[u8]) -> (Text, usize, [u8; BUFFER], bool) {
+fn clean(s: &mut State, font: usize, text: &[u8], widths: &mut [u8; BUFFER]) -> (Text, usize, bool) {
     let mut raw = Text::EMPTY;
     raw.push(dial::whole(text));
     let (mut out, mut used) = (Text::EMPTY, if load(s, font) { font } else { WIDE });
-    let mut widths = [0u8; BUFFER];
     let mut wi = 0usize;
     let mut widths_valid = used == font;
     let mut space_w: Option<u8> = None;
@@ -479,7 +478,7 @@ fn clean(s: &mut State, font: usize, text: &[u8]) -> (Text, usize, [u8; BUFFER],
         out.push(if font == NAME { "Без назви" } else { "Без тексту" }.as_bytes());
         widths_valid = false;
     }
-    (out, used, widths, widths_valid)
+    (out, used, widths_valid)
 }
 
 /// Розбиває текст на рядки завширшки `w`, не більше ніж `lines`.
@@ -507,7 +506,8 @@ fn wrap(s: &State, font: usize, text: &Text, cached: Option<&[u8]>, w: i32, line
 /// Не більше ніж `lines` рядків завширшки `w`: що не вмістилося, заміняють три крапки. Повертає кількість рядків.
 #[inline(never)]
 fn say_lines(s: &mut State, o: Obj, font: usize, text: &[u8], w: i32, lines: usize) -> usize {
-    let (text, font, widths, valid) = clean(s, font, text);
+    let mut widths = [0u8; BUFFER];
+    let (text, font, valid) = clean(s, font, text, &mut widths);
     let line = wrap(s, font, &text, valid.then_some(&widths[..]), w, lines);
     resize(o, w, if lines > 1 { CONTENT } else { LINE + TAIL });
     say(s, o, font, &line);
@@ -661,7 +661,7 @@ fn message(s: &mut State) {
     }
 }
 
-const FRAME_MS: u64 = 20;
+const FRAME_MS: u64 = 12;
 
 fn throttled(s: &mut State) -> bool {
     if now().wrapping_sub(s.last_draw) < FRAME_MS {
@@ -1043,7 +1043,6 @@ fn put_row(s: &mut State, slot: usize, i: usize, at: i32) {
     if row.avatar_sz != size {
         s.rows[slot].avatar_sz = size;
         resize(row.avatar, size, size);
-        style(row.avatar, LV_STYLE_RADIUS, size as u32 / 2, 0);
     }
     move_to(row.avatar, left, p.y - size / 2);
     let x = left + size + 14;
@@ -1227,7 +1226,8 @@ fn draw_button(s: &mut State) {
 /// Повідомлення, розбите на рядки; висота рядка; шрифт.
 #[inline(never)]
 fn message_lines(s: &mut State, i: u8) -> (Text, i32, usize) {
-    let (text, font, widths, valid) = clean(s, BODY, dial::body(&list()[usize::from(i)]));
+    let mut widths = [0u8; BUFFER];
+    let (text, font, valid) = clean(s, BODY, dial::body(&list()[usize::from(i)]), &mut widths);
     (wrap(s, font, &text, valid.then_some(&widths[..]), TEXT_W, dial::MOST_LINES), FILES[font].1 as i32, font)
 }
 

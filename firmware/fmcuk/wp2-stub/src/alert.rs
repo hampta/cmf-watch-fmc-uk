@@ -40,9 +40,11 @@ pub extern "C" fn popup(mid: u32) -> u32 {
         false
     };
     let alert = newest(mid);
-    if mid == MESSAGE_BOX
-        && (duplicate || (alert.is_none() && part_on(uk::PART_POWER) && uk::ram().off_wrist_eco != 0))
-    {
+    let off_wrist_skip = alert.is_none()
+        && part_on(uk::PART_POWER)
+        && uk::ram().off_wrist_eco != 0
+        && uk::ram().timer_ringing == 0;
+    if mid == MESSAGE_BOX && (duplicate || off_wrist_skip) {
         messages::refresh();
         return 0;
     }

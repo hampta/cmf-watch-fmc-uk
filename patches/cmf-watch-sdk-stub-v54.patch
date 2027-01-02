@@ -2693,7 +2693,7 @@ index 1711fa6..87e6d82 100644
  }
  
 diff --git a/fw/wp2-stub/src/shade.rs b/fw/wp2-stub/src/shade.rs
-index e3fca5c..1a6b675 100644
+index e3fca5c..bc17a59 100644
 --- a/fw/wp2-stub/src/shade.rs
 +++ b/fw/wp2-stub/src/shade.rs
 @@ -22,14 +22,22 @@ pub const PAINT: u32 = 5;
@@ -2918,7 +2918,7 @@ index e3fca5c..1a6b675 100644
      let connected = prop(PROP_CONNECTED) & 0xFF != 0;
      style(tile(FIND), LV_STYLE_TEXT_COLOR, if connected { ON_SURFACE } else { DISABLED }, 0);
      // automatic: no level, the whole tile in the accent
-@@ -328,37 +442,133 @@ fn states(root: Obj) {
+@@ -328,37 +442,135 @@ fn states(root: Obj) {
      set_text(child(pill, 1), &text[if percent == 100 { 0 } else if percent > 9 { 1 } else { 2 }..]);
  }
  
@@ -3003,6 +3003,7 @@ index e3fca5c..1a6b675 100644
              // as the stock's tile: up a level, then automatic, then the lowest
 +            let r = crate::uk::ram();
 +            if r.dim_active != 0 {
++                set(PROP_AOD, u32::from(r.dim_saved_aod));
 +                set(PROP_WRIST_WAKE, u32::from(r.dim_saved_wrist));
 +                set(PROP_AUTO_SLEEP, u32::from(r.dim_saved_sleep));
 +                r.dim_active = 0;
@@ -3028,6 +3029,7 @@ index e3fca5c..1a6b675 100644
 +            let cur = prop(PROP_AOD);
 +            let r = crate::uk::ram();
 +            if r.dim_active != 0 {
++                set(PROP_BRIGHTNESS, u32::from(r.dim_saved_bri));
 +                set(PROP_WRIST_WAKE, u32::from(r.dim_saved_wrist));
 +                set(PROP_AUTO_SLEEP, u32::from(r.dim_saved_sleep));
 +                r.dim_active = 0;

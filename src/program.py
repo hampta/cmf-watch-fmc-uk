@@ -94,7 +94,7 @@ FIELDS = (
     ("settings_layout", {"apps", "color", "alert_sound"}),
     ("gesture", {"workout", "lock", "alert", "alert_sound", "bg_timer"}),
     ("key", {"workout", "color", "lock", "alert", "alert_sound", "bg_timer"}),
-    ("popup", {"alert", "alert_sound", "history"}),
+    ("popup", {"alert", "alert_sound", "history", "power"}),
     ("buzz", {"alert", "alert_sound", "history"}),
     ("shade", {"shade"}),
     ("accent", {"color"}),
