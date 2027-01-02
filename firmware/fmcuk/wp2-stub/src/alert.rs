@@ -29,7 +29,8 @@ fn newest(mid: u32) -> Option<Alert> {
         return None;
     }
     let entry = unsafe { &*LIST }.iter().find(|entry| entry[0] == 1)?;
-    air_alert::read(&entry[TITLE..BODY], &entry[BODY..]).filter(|alert| *alert != Alert::Threat || threats::buzz())
+    air_alert::read_filtered(&entry[TITLE..BODY], &entry[BODY..], uk::alert_channels(), uk::alert_city())
+        .filter(|alert| *alert != Alert::Threat || threats::buzz())
 }
 
 /// Відкриття вікна повідомлення.

@@ -91,7 +91,12 @@ fn entry_alert(s: &mut State, i: usize) -> Option<Alert> {
     }
     if s.alerts[i].is_none() {
         let e = &list()[i];
-        s.alerts[i] = Some(air_alert::read(dial::title(e), dial::body(e)));
+        s.alerts[i] = Some(air_alert::read_filtered(
+            dial::title(e),
+            dial::body(e),
+            uk::alert_channels(),
+            uk::alert_city(),
+        ));
     }
     s.alerts[i].flatten()
 }

@@ -10,8 +10,8 @@ import { mine, showWide, textList } from "./texts.js";
 import { load, show } from "./watch.js";
 
 const REPOSITORY = "https://github.com/hampta/cmf-watch-fmc-uk";
-export const TITLES = { "": "Своя прошивка", parts: "Частини", fonts: "Шрифти", accent: "Колір", sound: "Звук тривоги", texts: "Написи",
-  replies: "Швидкі відповіді", install: "Встановлення" };
+export const TITLES = { "": "Своя прошивка", parts: "Частини", fonts: "Шрифти", accent: "Колір", sound: "Звук тривоги",
+  channels: "Канали й місто", texts: "Написи", replies: "Швидкі відповіді", install: "Встановлення" };
 const SOUND_WHEN = [
   "Вимкнено",
   "Завжди (і в DND)",
@@ -38,6 +38,18 @@ function soundSummary() {
   if (when === 0 || triggers === 0) return "Вимкнено";
   const names = SOUND_TRIGGERS_SHORT.filter((_, i) => triggers & (1 << i));
   return `${SOUND_WHEN_SHORT[when]} · ${names.join(", ")}`;
+}
+const CHANNEL_LIMIT = 127;
+const CITY_LIMIT = 63;
+const listItems = (raw) => raw.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
+const listBytes = (raw) => encoder.encode(listItems(raw).join("\n")).length;
+function channelsSummary() {
+  const ch = listItems(config.channels);
+  const ct = listItems(config.city);
+  if (!ch.length && !ct.length) return "Усі сповіщення";
+  const text = ch.length && ct.length ? `${ch.join(", ")} · ${ct.join(", ")}`
+    : ch.length ? ch.join(", ") : `Місто: ${ct.join(", ")}`;
+  return text.length > 34 ? `${text.slice(0, 33)}…` : text;
 }
 let problem = ""; // чому не підійшов свій шрифт
 let figures = false; // на екрані шрифтів вибираємо цифри, а не текст
@@ -69,6 +81,7 @@ function overview() {
     open("Частини", `${chosen().length} з ${parts.length}`, () => change({ view: "parts" })),
     open("Шрифти", faces, () => change({ view: "fonts" })),
     open("Колір", accentInfo().name, () => change({ view: "accent" })),
+    config.on.has("alert") && open("Канали й місто", channelsSummary(), () => change({ view: "channels" })),
     config.on.has("alert_sound") && config.on.has("alert") && open("Звук тривоги", soundSummary(), () => change({ view: "sound" })),
     config.on.has("ukrainian") && open("Написи", mine() ? `Своїх: ${mine()}` : "Можна змінити будь-який", () => change({ view: "texts" })),
     config.on.has("ukrainian") && open("Швидкі відповіді", customReplies() ? "Свої" : "Типові", () => change({ view: "replies" })),
@@ -218,11 +231,74 @@ function soundView() {
   return [whenBox, trigBox, volBox];
 }
 
+function channelsView() {
+  const chMeter = make("p", { className: "reply-meter" });
+  const updateChMeter = (raw) => {
+    const used = listBytes(raw);
+    chMeter.textContent = `Використано ${used} з ${CHANNEL_LIMIT} байтів`;
+    chMeter.className = `reply-meter${used > CHANNEL_LIMIT ? " bad" : ""}`;
+  };
+  const chInput = make("textarea", {
+    className: "reply-input",
+    rows: 3,
+    value: config.channels,
+    placeholder: "Наприклад: Дніпро Alerts, +НП Дніпро",
+    oninput: () => {
+      change({ channels: chInput.value }, true);
+      updateChMeter(chInput.value);
+    },
+  });
+  updateChMeter(config.channels);
+
+  const cityMeter = make("p", { className: "reply-meter" });
+  const updateCityMeter = (raw) => {
+    const used = listBytes(raw);
+    cityMeter.textContent = `Використано ${used} з ${CITY_LIMIT} байтів`;
+    cityMeter.className = `reply-meter${used > CITY_LIMIT ? " bad" : ""}`;
+  };
+  const cityInput = make("input", {
+    type: "text",
+    className: "reply-input",
+    value: config.city,
+    placeholder: "Наприклад: дніпр",
+    oninput: () => {
+      change({ city: cityInput.value }, true);
+      updateCityMeter(cityInput.value);
+    },
+  });
+  updateCityMeter(config.city);
+
+  const reset = (config.channels.trim() || config.city.trim()) && make("button", {
+    type: "button",
+    className: "second",
+    onclick: () => change({ channels: "", city: "" }),
+  }, "Скинути (усі сповіщення й міста)");
+  return [
+    make("fieldset", {},
+      make("legend", {}, "Назви каналів (через кому або з нового рядка)"),
+      chInput,
+      chMeter,
+      make("p", { className: "reply-meter" },
+        "Порожньо = усі сповіщення. Префікс «+» перед назвою каналу (напр. +НП Дніпро) вимикає для нього фільтр міста."),
+    ),
+    make("fieldset", {},
+      make("legend", {}, "Місто (фільтр у тексті)"),
+      cityInput,
+      cityMeter,
+      make("p", { className: "reply-meter" },
+        "Порожньо = усі міста. Балістика та повідомлення з «область» проходять автоматично."),
+    ),
+    reset,
+  ].filter(Boolean);
+}
+
 let wideNote = () => {};
 export const paintFonts = () => paintScreen(figures ? "figures" : "text", () => wideNote());
 
-export const VIEWS = { "": overview, parts: partList, fonts: fontList, accent: accentView, sound: soundView, texts: textList, replies: repliesList, install: installView };
+export const VIEWS = { "": overview, parts: partList, fonts: fontList, accent: accentView, sound: soundView,
+  channels: channelsView, texts: textList, replies: repliesList, install: installView };
 export const firstScene = () => {
+  if (config.view === "channels") return "alert";
   if (["replies", "sound", "accent"].includes(config.view)) return config.view;
   if (config.view === "texts" || (config.view === "fonts" && !figures)) return "messages";
   return config.view === "parts" ? parts[0].name : "face";

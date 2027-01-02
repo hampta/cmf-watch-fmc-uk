@@ -24,6 +24,8 @@ def main() -> None:
     arguments.add_argument("--without", default="")
     arguments.add_argument("--accent", default=None)
     arguments.add_argument("--alert-sound", default=None)
+    arguments.add_argument("--alert-channels", default=None)
+    arguments.add_argument("--alert-city", default=None)
     options = arguments.parse_args()
     folder = options.folder
     kit = image.Kit(
@@ -41,6 +43,8 @@ def main() -> None:
             fonts,
             accent=options.accent,
             alert_sound=options.alert_sound,
+            alert_channels=options.alert_channels,
+            alert_city=options.alert_city,
         )
     )
 

@@ -36,10 +36,10 @@ index e0214c4..922695f 100644
  /// the stock's danger red (0xD0C4) with them. A picture with no pixel of the exact accent is left as it is, and
 diff --git a/fw/wp2-core/src/air_alert.rs b/fw/wp2-core/src/air_alert.rs
 new file mode 100644
-index 0000000..b981f73
+index 0000000..d6e247c
 --- /dev/null
 +++ b/fw/wp2-core/src/air_alert.rs
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,333 @@
 +//! Повідомлення про повітряну тривогу, швидкі загрози та відбій: за ними годинник вібрує і фарбує плашку.
 +
 +#[derive(Debug, PartialEq, Clone, Copy)]
@@ -54,10 +54,28 @@ index 0000000..b981f73
 +pub fn read(title: &[u8], body: &[u8]) -> Option<Alert> {
 +    let has = |word| contains(title, word) || contains(body, word);
 +    let has_word = |word| contains_word(title, word) || contains_word(body, word);
-+    if has("відбій") && (has("тривог") || has("загроз") || only(body, "відбій")) {
++    if has("відбій")
++        && (has("тривог")
++            || has("загроз")
++            || has("небезпек")
++            || has("район")
++            || has("област")
++            || has("балістиц")
++            || has("балистиц")
++            || has_word("бб")
++            || only(body, "відбій"))
++    {
 +        return Some(Alert::Clear);
 +    }
-+    let negated = has("без загроз") || has("не фіксу") || has("не виявл");
++    let negated = has("без загроз")
++        || has("без тривог")
++        || has("не фіксу")
++        || has("не виявл")
++        || has("довідково")
++        || has("залишили межі")
++        || has("навчальн")
++        || has("тестов")
++        || has("технічні робот");
 +    if !negated
 +        && (has("балістич")
 +            || has("балістик")
@@ -70,23 +88,112 @@ index 0000000..b981f73
 +    }
 +    if !negated
 +        && (has("артобстріл")
-+            || has("ракетн")
-+            || has("крилаті ракет")
++            || has("ракет")
++            || has("крилат")
++            || has("калібр")
++            || has("х-101")
++            || has("х-59")
++            || has("х-69")
++            || has("х-22")
 +            || has("шахед")
++            || has("бандерол")
++            || has("ланцет")
++            || has("молні")
++            || has("під обстрілом")
 +            || has("пуски")
 +            || has_word("каб")
 +            || has_word("каби")
 +            || has_word("кабів")
++            || has_word("кабу")
++            || has_word("каба")
++            || has_word("кабом")
++            || has_word("кабами")
 +            || has_word("бпла")
 +            || has_word("рсзв"))
 +    {
 +        return Some(Alert::Threat);
 +    }
-+    if has("повітрян") && has("тривог") {
-+        Some(Alert::Raid)
++    if !negated && has("повітрян") && has("тривог") {
++        return Some(Alert::Raid);
++    }
++    if !negated && has("укритт") {
++        Some(Alert::Threat)
 +    } else {
 +        None
 +    }
++}
++
++enum ChannelMatch {
++    No,
++    Normal,
++    Direct,
++}
++
++fn channel_match(title: &[u8], channels: &[u8]) -> ChannelMatch {
++    let raw = valid(channels);
++    let mut any = false;
++    let mut normal = false;
++    for part in raw.split(|c| matches!(c, '\n' | ',' | ';')) {
++        let ch = part.trim();
++        if ch.is_empty() {
++            continue;
++        }
++        any = true;
++        if let Some(rest) = ch.strip_prefix('+') {
++            let name = rest.trim();
++            if !name.is_empty() && contains_str(title, name) {
++                return ChannelMatch::Direct;
++            }
++        } else if contains_str(title, ch) {
++            normal = true;
++        }
++    }
++    if !any || normal {
++        ChannelMatch::Normal
++    } else {
++        ChannelMatch::No
++    }
++}
++
++/// Чи збігається заголовок сповіщення з одним із вказаних каналів (порожній список = усі канали).
++pub fn channel_matches(title: &[u8], channels: &[u8]) -> bool {
++    !matches!(channel_match(title, channels), ChannelMatch::No)
++}
++
++fn city_matches(body: &[u8], cities: &[u8], alert: Alert) -> bool {
++    let raw = valid(cities);
++    let mut any = false;
++    for part in raw.split(|c| matches!(c, '\n' | ',' | ';')) {
++        let city = part.trim();
++        if city.is_empty() {
++            continue;
++        }
++        if !any {
++            if alert == Alert::Ballistic || contains(body, "област") {
++                return true;
++            }
++            any = true;
++        }
++        if contains_str(body, city) {
++            return true;
++        }
++    }
++    !any
++}
++
++/// Що каже повідомлення з урахуванням фільтра каналів і міста (`+канал` обходить фільтр міста).
++pub fn read_filtered(title: &[u8], body: &[u8], channels: &[u8], cities: &[u8]) -> Option<Alert> {
++    let cm = channel_match(title, channels);
++    if matches!(cm, ChannelMatch::No) {
++        return None;
++    }
++    let alert = read(title, body)?;
++    (matches!(cm, ChannelMatch::Direct) || city_matches(body, cities, alert)).then_some(alert)
++}
++
++/// Що каже повідомлення з урахуванням фільтра каналів (порожній `channels` = усі канали).
++pub fn read_for(title: &[u8], body: &[u8], channels: &[u8]) -> Option<Alert> {
++    read_filtered(title, body, channels, b"")
 +}
 +
 +fn is_letter(c: char) -> bool {
@@ -99,6 +206,15 @@ index 0000000..b981f73
 +    text.char_indices().any(|(at, _)| {
 +        let mut rest = text[at..].chars().map(small);
 +        word.chars().all(|c| rest.next() == Some(c))
++    })
++}
++
++/// Регістронезалежний пошук підрядка, коли сам `needle` теж може містити великі літери.
++fn contains_str(text: &[u8], needle: &str) -> bool {
++    let text = valid(text);
++    text.char_indices().any(|(at, _)| {
++        let mut rest = text[at..].chars().map(small);
++        needle.chars().map(small).all(|c| rest.next() == Some(c))
 +    })
 +}
 +
@@ -134,12 +250,12 @@ index 0000000..b981f73
 +}
 +
 +fn small(c: char) -> char {
-+    let by = match c {
-+        'А'..='Я' => 0x20,
-+        'Ѐ'..='Џ' => 0x50,
-+        _ => return c,
-+    };
-+    char::from_u32(c as u32 + by).unwrap_or(c)
++    match c {
++        'A'..='Z' | 'А'..='Я' => char::from_u32(c as u32 + 0x20).unwrap_or(c),
++        'Ѐ'..='Џ' => char::from_u32(c as u32 + 0x50).unwrap_or(c),
++        'Ґ' => 'ґ',
++        _ => c,
++    }
 +}
 +
 +#[cfg(test)]
@@ -172,6 +288,21 @@ index 0000000..b981f73
 +            ("Повітряні Сили", "Пуски КАБ на Сумщину"),
 +            ("Дніпро", "Ударні БпЛА курсом на місто"),
 +            ("Канал", "Артобстріл громади"),
++            ("Монітор", "Ракета"),
++            ("Монітор", "Ракети на південь"),
++            ("Монітор", "БПЛА"),
++            ("Монітор", "БпЛА"),
++            ("Монітор", "КАБ"),
++            ("Монітор", "КАБи"),
++            ("Монітор", "Удар КАБом"),
++            ("Дніпро", "Дніпро в укриття 🟥"),
++            ("Монітор", "Під обстрілом Дніпро"),
++            ("Монітор", "Бандероль заходить на місто"),
++            ("Монітор", "Калібр на захід"),
++            ("Монітор", "Х-101 курсом на Київ"),
++            ("Монітор", "Павлоград. Ланцет."),
++            ("НП Дніпро", "🔴 Шахедна небезпека! Зупиніть роботу та слідуйте в укриття!"),
++            ("НП Дніпро", "🔴 Ракетна небезпека! Зупиніть роботу та слідуйте в укриття!"),
 +        ] {
 +            assert_eq!(check(title, body), Some(Alert::Threat), "{title}: {body}");
 +        }
@@ -180,6 +311,11 @@ index 0000000..b981f73
 +            ("Дніпро", "🟢 ВІДБІЙ повітряної тривоги"),
 +            ("Повітряні Сили", "Відбій загрози балістики"),
 +            ("Дніпро", "🟢 Відбій!"),
++            ("Дніпро", "Відбій Дніпровський район"),
++            ("Дніпро", "Відбій по балістиці"),
++            ("Дніпро", "Відбій по балистиці"),
++            ("Дніпро", "ББ відбій 🟨"),
++            ("НП Дніпро", "🟢 Відбій повітряної небезпеки."),
 +        ] {
 +            assert_eq!(check(title, body), Some(Alert::Clear), "{title}: {body}");
 +        }
@@ -192,6 +328,11 @@ index 0000000..b981f73
 +            ("Провайдер", "Швидкісний інтернет підключено"),
 +            ("Монітор", "По області без загроз"),
 +            ("Монітор", "БпЛА більше не фіксується"),
++            ("Монітор", "Довідково. Вчора противник застосував 16 КАБ"),
++            ("Монітор", "Всі ракети на Київ. У нас без тривог."),
++            ("Монітор", "Ракети залишили межі області"),
++            ("НП Дніпро", "Сьогодні буде проведено навчальну повітряну тривогу!"),
++            ("НП Дніпро", "технічні роботи в програмі для оголошення повітряних тривог"),
 +            ("", ""),
 +        ] {
 +            assert_eq!(check(title, body), None, "{title}: {body}");
@@ -203,6 +344,33 @@ index 0000000..b981f73
 +        let text = "Повітряна тривога є".as_bytes();
 +        assert_eq!(read(b"", &text[..text.len() - 1]), Some(Alert::Raid));
 +        assert_eq!(read(b"", "тиша\0повітряна тривога".as_bytes()), None);
++    }
++
++    #[test]
++    fn channel_filter() {
++        let ch = b"";
++        assert_eq!(read_for("Олена".as_bytes(), "Ракета".as_bytes(), ch), Some(Alert::Threat));
++        let filter = "Дніпро Alerts, Повітряні Сили".as_bytes();
++        assert_eq!(read_for("дніпро alerts 🚀".as_bytes(), "Ракета".as_bytes(), filter), Some(Alert::Threat));
++        assert_eq!(read_for("Повітряні Сили ЗСУ".as_bytes(), "КАБ".as_bytes(), filter), Some(Alert::Threat));
++        assert_eq!(read_for("Олена".as_bytes(), "Повітряна тривога".as_bytes(), filter), None);
++        assert_eq!(read_for("Олена".as_bytes(), "Ракета".as_bytes(), filter), None);
++    }
++
++    #[test]
++    fn city_and_channel_filter() {
++        let ch = "Дніпро Alerts, +НП Дніпро".as_bytes();
++        let city = "дніпр".as_bytes();
++        assert_eq!(read_filtered("Дніпро Alerts 🚀".as_bytes(), "Дніпро в укриття 🟥".as_bytes(), ch, city), Some(Alert::Threat));
++        assert_eq!(read_filtered("Дніпро Alerts".as_bytes(), "Відбій Дніпровський район".as_bytes(), ch, city), Some(Alert::Clear));
++        assert_eq!(read_filtered("Дніпро Alerts".as_bytes(), "Балістика зі сходу 🟥".as_bytes(), ch, city), Some(Alert::Ballistic));
++        assert_eq!(read_filtered("Дніпро Alerts".as_bytes(), "Область червоний 🟥. Крилата ракета".as_bytes(), ch, city), Some(Alert::Threat));
++        assert_eq!(read_filtered("НП Дніпро нац. мережа".as_bytes(), "🔴 Шахедна небезпека!".as_bytes(), ch, city), Some(Alert::Threat));
++        assert_eq!(read_filtered("НП Дніпро нац. мережа".as_bytes(), "🟢 Відбій повітряної небезпеки.".as_bytes(), ch, city), Some(Alert::Clear));
++        assert_eq!(read_filtered("Дніпро Alerts".as_bytes(), "Кривий Ріг в укриття".as_bytes(), ch, city), None);
++        assert_eq!(read_filtered("Дніпро Alerts".as_bytes(), "Павлоград. Ланцет.".as_bytes(), ch, city), None);
++        assert_eq!(read_filtered("Дніпро Alerts".as_bytes(), "Відбій Криворізький район".as_bytes(), ch, city), None);
++        assert_eq!(read_filtered("Олена".as_bytes(), "Дніпро в укриття 🟥".as_bytes(), ch, city), None);
 +    }
 +}
 diff --git a/fw/wp2-core/src/dial.rs b/fw/wp2-core/src/dial.rs
@@ -3187,10 +3355,10 @@ index e3fca5c..6e5cec2 100644
      };
 diff --git a/fw/wp2-stub/src/uk.rs b/fw/wp2-stub/src/uk.rs
 new file mode 100644
-index 0000000..a12e183
+index 0000000..ebb05b3
 --- /dev/null
 +++ b/fw/wp2-stub/src/uk.rs
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,247 @@
 +//! Спільний стан і бітова маска вибраних частин прошивки `fmcuk`.
 +//!
 +//! `fmcuk-wp2-stub` виконується з флешу (XIP) без `.data`/`.bss`, тому змінний стан лежить
@@ -3244,6 +3412,26 @@ index 0000000..a12e183
 +#[unsafe(no_mangle)]
 +#[used]
 +pub static uk_default_sound: [u8; 4] = [0x03, 2, 2, 0];
++
++/// Фільтр каналів оповіщень (UTF-8, розділені `\n`, порожньо = усі канали).
++/// Перезаписується `src/program.py` під час збірки.
++#[unsafe(no_mangle)]
++#[used]
++pub static uk_alert_channels: [u8; 128] = [0; 128];
++
++pub fn alert_channels() -> &'static [u8] {
++    unsafe { &*(&raw const uk_alert_channels) }
++}
++
++/// Фільтр міст у тексті сповіщення (UTF-8, розділені `\n`, порожньо = усі міста).
++/// Перезаписується `src/program.py` під час збірки.
++#[unsafe(no_mangle)]
++#[used]
++pub static uk_alert_city: [u8; 64] = [0; 64];
++
++pub fn alert_city() -> &'static [u8] {
++    unsafe { &*(&raw const uk_alert_city) }
++}
 +
 +#[inline(never)]
 +pub fn part_on(bit: u32) -> bool {

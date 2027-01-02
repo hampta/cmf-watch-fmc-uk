@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 import struct
 from collections.abc import Sequence
 from pathlib import Path
@@ -66,6 +67,31 @@ def parse_alert_sound(spec: str | None) -> tuple[int, int, int]:
     if not (0 <= triggers <= 15 and 0 <= when <= 4 and 1 <= vol <= 3):
         raise ValueError(f"значення звуку тривоги поза межами: {spec!r}")
     return triggers, when, vol
+
+
+ALERT_CHANNELS_MAX = 128
+ALERT_CITY_MAX = 64
+
+
+def _encode_list(spec: str | None, limit: int, label: str) -> bytes:
+    """Кодує список рядків (розділених комою, `;` або переносом) у фіксований нульований буфер."""
+    if not spec:
+        return bytes(limit)
+    names = [part.strip() for part in re.split(r"[\n,;]+", spec) if part.strip()]
+    if not names:
+        return bytes(limit)
+    raw = "\n".join(names).encode("utf-8")
+    if len(raw) >= limit:
+        raise ValueError(f"{label} задовгі ({len(raw)} із {limit - 1} байтів)")
+    return raw + bytes(limit - len(raw))
+
+
+def encode_alert_channels(spec: str | None) -> bytes:
+    return _encode_list(spec, ALERT_CHANNELS_MAX, "назви каналів")
+
+
+def encode_alert_city(spec: str | None) -> bytes:
+    return _encode_list(spec, ALERT_CITY_MAX, "назви міст")
 
 
 LANGUAGE_CODE = "uk"
@@ -136,7 +162,12 @@ class Stub(NamedTuple):
         return self.symbols[name] - firmware.APP_VBASE - firmware.STUB_OFFSET
 
     def without(
-        self, chosen: frozenset[str], accent: str | None = None, alert_sound: str | None = None
+        self,
+        chosen: frozenset[str],
+        accent: str | None = None,
+        alert_sound: str | None = None,
+        alert_channels: str | None = None,
+        alert_city: str | None = None,
     ) -> bytes:
         """Код із невибраними частинами зі звичайної FMC та записаними прапорцями збірки."""
         code, plain = bytearray(self.code), self.at("uk_plain")
@@ -149,6 +180,12 @@ class Stub(NamedTuple):
         struct.pack_into("<BBH", code, self.at("uk_default_accent"), choice, 0, rgb565)
         trig, when, vol = parse_alert_sound(alert_sound)
         struct.pack_into("<BBBB", code, self.at("uk_default_sound"), trig, when, vol, 0)
+        ch_buf = encode_alert_channels(alert_channels)
+        ch_at = self.at("uk_alert_channels")
+        code[ch_at : ch_at + len(ch_buf)] = ch_buf
+        city_buf = encode_alert_city(alert_city)
+        city_at = self.at("uk_alert_city")
+        code[city_at : city_at + len(city_buf)] = city_buf
         return bytes(code)
 
 
@@ -161,12 +198,20 @@ def build(
     replies: Sequence[str] | None = None,
     accent: str | None = None,
     alert_sound: str | None = None,
+    alert_channels: str | None = None,
+    alert_city: str | None = None,
 ) -> bytes:
     """`app.bin` із FMC і вибраними частинами, що приймає саме ці розділи."""
     emoji.rom = lambda data: data  # блок уже готовий (emoji_rom.py), пакувати його не треба
     rom = emoji_rom if "emoji" in chosen else None
     app = bytearray(
-        firmware.patch(stock, stub.without(chosen, accent, alert_sound), weak=350, label=LABEL, emoji=rom)
+        firmware.patch(
+            stock,
+            stub.without(chosen, accent, alert_sound, alert_channels, alert_city),
+            weak=350,
+            label=LABEL,
+            emoji=rom,
+        )
     )
     put_state(app)
     put_upgrade_fonts(app, stub.symbols)

@@ -35,11 +35,13 @@ def build(
     replies: Sequence[str] | None = None,
     accent: str | None = None,
     alert_sound: str | None = None,
+    alert_channels: str | None = None,
+    alert_city: str | None = None,
 ) -> bytes:
     """`chosen`: назви частин із parts.py. `fonts`: шрифти замість Inter.
 
     `changes`: свої тексти замість тих, що в text/uk.txt, за номером. `replies`: 7 швидких відповідей.
-    `accent`, `alert_sound`: типові колір і звук тривоги (program.parse_accent, parse_alert_sound).
+    `accent`, `alert_sound`, `alert_channels`, `alert_city`: типові колір, звук, канали й місто тривоги (program.py).
     """
     parts.check(chosen)
     if hashlib.sha256(stock).hexdigest() != STOCK_SHA256:
@@ -58,7 +60,16 @@ def build(
     }
     say("Збираю програму")
     app = program.build(
-        inner.parts["app.bin"], new, kit.stub, inline_emoji, chosen, replies, accent, alert_sound
+        inner.parts["app.bin"],
+        new,
+        kit.stub,
+        inline_emoji,
+        chosen,
+        replies,
+        accent,
+        alert_sound,
+        alert_channels,
+        alert_city,
     )
     for name, size, limit in (
         ("app.bin", len(app), firmware.NOR_APP_SIZE),

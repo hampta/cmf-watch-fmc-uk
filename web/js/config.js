@@ -16,8 +16,8 @@ export const SETS = [
 
 export const DEFAULT_SOUND = "3,2,2";
 export const config = { view: "", on: new Set(names), text: "", figures: "", changes: {}, replies: [...defaultReplies],
-  accent: "1", sound: DEFAULT_SOUND };
-const VIEWS = ["parts", "fonts", "accent", "sound", "texts", "replies", "install"];
+  accent: "1", sound: DEFAULT_SOUND, channels: "", city: "" };
+const VIEWS = ["parts", "fonts", "accent", "sound", "channels", "texts", "replies", "install"];
 const watchers = [];
 export const onChange = (watcher) => watchers.push(watcher);
 
@@ -61,6 +61,8 @@ function read() {
   for (const id of ["text", "figures"]) config[id] = font(saved.get(id)) ? saved.get(id) : "";
   config.accent = validAccent(saved.get("accent"));
   config.sound = saved.get("asnd") ? formatSound(parseSound(saved.get("asnd"))) : DEFAULT_SOUND;
+  config.channels = saved.get("ch") ?? "";
+  config.city = saved.get("city") ?? "";
   config.replies = [...defaultReplies];
   const rawReplies = saved.get("r");
   if (rawReplies) {
@@ -84,6 +86,8 @@ function address() {
   for (const id of ["text", "figures"]) if (config[id]) state.set(id, config[id]);
   if (config.accent && config.accent !== "1") state.set("accent", config.accent);
   if (config.sound && config.sound !== DEFAULT_SOUND) state.set("asnd", config.sound);
+  if (config.channels.trim()) state.set("ch", config.channels);
+  if (config.city.trim()) state.set("city", config.city);
   if (customReplies()) state.set("r", JSON.stringify(config.replies));
   return state.size ? `#${state}`.replaceAll("%2C", ",") : location.pathname;
 }

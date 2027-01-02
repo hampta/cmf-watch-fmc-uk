@@ -48,4 +48,5 @@ const files = (id) => {
     [Number(weight), typeof source === "string" ? `./${source}` : source]) };
 };
 export const choice = () => ({ text: files(config.text), figures: files(config.figures), changes: config.changes,
-  replies: customReplies() ? config.replies : null, accent: config.accent, sound: config.sound });
+  replies: customReplies() ? config.replies : null, accent: config.accent, sound: config.sound, channels: config.channels,
+  city: config.city });
